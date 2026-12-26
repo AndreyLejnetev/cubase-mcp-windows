@@ -2,6 +2,21 @@
 
 # Cubase MCP
 
+> **Windows Cubase 15 port (v0.1.0-alpha).** This fork extends the original
+> [Cubase MCP by Johann-Peter Hartmann](https://github.com/johannhartmann/cubase-mcp)
+> with a separately verified compatibility path for Cubase 15.0.6.139 on
+> Windows x64. The current implementation is read-only: `cubase_status` and
+> `cubase_list_tracks`, reached through `cubase-mcp-stdio --cubase 15` with the
+> **Cubase MCP Insert** in the active project. Other track kinds and host builds
+> may be unverified; incomplete results are reported explicitly. The upstream
+> feature and installer documentation below is not a claim that those editing
+> capabilities or official signed installers belong to this fork. This is a source-only unofficial
+> Windows 15 alpha. See the [alpha quick start](docs/windows-cubase15-alpha.md) and [port development notes](docs/windows-cubase15-port.md).
+
+## Original Cubase 16 documentation (upstream)
+
+The following inherited documentation describes the upstream Cubase 16 project, not the read-only Windows 15 alpha above.
+
 **Work with an AI assistant in the Cubase project you have open.** Ask in your own words — *"write a bass line
 under the chorus"*, *"why is the vocal hard to understand?"*, *"make the chorus land harder"* — and the assistant
 changes the project live in Cubase. Review the result in Cubase and use the companion to inspect or take back assistant changes.

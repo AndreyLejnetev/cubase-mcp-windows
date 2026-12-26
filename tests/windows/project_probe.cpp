@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Independent project class and ordinary insert control. No server or project edits.
 #include "windows_status.h"
+#include "cubase15_scratch_tree.h"
 #include "projectplugin_iface.h"
 #include "version.h"
 #include "public.sdk/source/main/pluginfactory.h"
@@ -34,6 +35,141 @@ void record (const char* role, const char* event, tresult result = kResultOk)
 		         name ? name + 1 : exe, GetCurrentProcessId (), role, event, unsigned (result));
 		fclose (f);
 	}
+}
+
+// Read only the interface pointer returned by the already verified host query.
+// These are local diagnostic candidate offsets, never passed to a call or MCP client.
+bool readLocal (const void* at, void* out, size_t size)
+{
+    SIZE_T n = 0;
+    return at && ReadProcessMemory (GetCurrentProcess (), at, out, size, &n) && n == size;
+}
+
+void moduleCandidate (const char* role, const char* label, const void* address, bool executable)
+{
+    MEMORY_BASIC_INFORMATION mem {};
+    if (!address || !VirtualQuery (address, &mem, sizeof mem) || mem.State != MEM_COMMIT ||
+        mem.Type != MEM_IMAGE || (mem.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+        (executable && !(mem.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))) {
+        record (role, label, kResultFalse);
+        return;
+    }
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             reinterpret_cast<LPCWSTR> (address), &module)) {
+        record (role, label, kResultFalse);
+        return;
+    }
+    wchar_t path[MAX_PATH] {};
+    if (!GetModuleFileNameW (module, path, MAX_PATH - 1)) {
+        record (role, label, kResultFalse);
+        return;
+    }
+    const wchar_t* name = wcsrchr (path, L'\\');
+    char event[256] {};
+    auto offset = reinterpret_cast<uintptr_t> (address) - reinterpret_cast<uintptr_t> (module);
+    std::snprintf (event, sizeof event, "%s module=%ls rva=0x%llX semantic=unverified",
+                   label, name ? name + 1 : path, static_cast<unsigned long long> (offset));
+    record (role, event);
+}
+
+// A second, bounded metadata-only observation of folder children. This runs
+// solely after the original one-shot scratch count succeeded and is never part
+// of the production plugin. No unknown function pointers are invoked.
+struct NestedShape { unsigned parent; Cubase15Scratch::ChildShape shape; };
+unsigned inspectNested (uintptr_t root, NestedShape* results) {
+    using namespace Cubase15Scratch;
+    namespace Layout = CubaseMcp::Windows::Tracks::Layout;
+    const auto base = reinterpret_cast<uintptr_t> (GetModuleHandleW (nullptr));
+    if (!rootChain (root, base)) return 0;
+    using PointerCall = uintptr_t (*) (uintptr_t);
+    using VoidCall = void (*) (uintptr_t);
+    using ReleaseCall = uint32_t (*) (uintptr_t);
+    const auto it = reinterpret_cast<PointerCall> (base + 0x315F400) (root);
+    if (!iteratorChain (it, base)) return 0;
+    const auto first = reinterpret_cast<VoidCall> (base + 0x316F6F0);
+    const auto next = reinterpret_cast<PointerCall> (base + 0x311DB50);
+    const auto release = reinterpret_cast<ReleaseCall> (base + 0x1D99448);
+    first (it);
+    unsigned n = 0;
+    for (unsigned parent = 0; parent < 128 && n < 128; ++parent) {
+        const auto child = next (it);
+        if (!child) break;
+        if (!Layout::folderChain (child, base)) continue;
+        ChildShape shapes[128] {};
+        const auto count = readCount (child, base, shapes);
+        if (count.result != Result::Complete) break;
+        for (unsigned i = 0; i < count.count && n < 128; ++i) results[n++] = {parent,shapes[i]};
+    }
+    release (it);
+    return n;
+}
+unsigned guardedNested (uintptr_t root, NestedShape* results) {
+    __try { return inspectNested (root, results); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+void observeRootLayout (const char* role, FUnknown* root)
+{
+    // Do not sample mock objects, validator instances or the scanner.
+    wchar_t exe[MAX_PATH] {};
+    GetModuleFileNameW (nullptr, exe, MAX_PATH - 1);
+    auto name = wcsrchr (exe, L'\\');
+    if (_wcsicmp (name ? name + 1 : exe, L"Cubase15.exe") != 0) return;
+    const void* const* table = nullptr;
+    if (!readLocal (root, &table, sizeof table) || !table) {
+        record (role, "root.layout.unreadable", kResultFalse);
+        return;
+    }
+    moduleCandidate (role, "root.table.candidate", table, false);
+    // New capability stays disabled unless the one-shot scratch marker is present.
+    Cubase15Scratch::ChildShape shapes[128] {};
+    auto count = Cubase15Scratch::attempt (reinterpret_cast<uintptr_t> (root), shapes);
+    if (count.result != Cubase15Scratch::Result::NotArmed) {
+        char result[96] {};
+        std::snprintf (result, sizeof result, "scratch.tree.%s count=%u", Cubase15Scratch::resultName (count.result), count.count);
+        record (role, result, count.result == Cubase15Scratch::Result::Complete ? kResultOk : kResultFalse);
+        if (count.result == Cubase15Scratch::Result::Complete) {
+            for (unsigned i = 0; i < count.count; ++i) {
+                char child[320] {};
+                std::snprintf (child, sizeof child, "scratch.child.%u secondary=0x%llX primary=0x%llX nameCandidate=0x%llX nodeTable=0x%llX nodeNameCandidate=0x%llX stringTable=0x%llX stringReadCandidate=0x%llX fixtureNameMatch=%u encoding=%u",
+                    i, static_cast<unsigned long long> (shapes[i].secondaryTableRva),
+                    static_cast<unsigned long long> (shapes[i].primaryTableRva),
+                    static_cast<unsigned long long> (shapes[i].nameSlotRva),
+                    static_cast<unsigned long long> (shapes[i].nodeTableRva),
+                    static_cast<unsigned long long> (shapes[i].nodeNameSlotRva),
+                    static_cast<unsigned long long> (shapes[i].stringTableRva),
+                    static_cast<unsigned long long> (shapes[i].stringReadSlotRva),
+                    shapes[i].fixtureNameMatch, shapes[i].encoding);
+                record (role, child);
+            }
+        }
+    }
+    if (count.result == Cubase15Scratch::Result::Complete) {
+        NestedShape nested[128] {};
+        const auto n = guardedNested (reinterpret_cast<uintptr_t> (root), nested);
+        for (unsigned i = 0; i < n; ++i) {
+            char event[512] {};
+            const auto& s = nested[i].shape;
+            std::snprintf (event, sizeof event, "scratch.nested.%u parent=%u secondary=0x%llX primary=0x%llX nameCandidate=0x%llX nodeTable=0x%llX nodeName=0x%llX stringTable=0x%llX stringRead=0x%llX match=%u routingTable=0x%llX routingSlot=0x%llX",
+                i, nested[i].parent, static_cast<unsigned long long> (s.secondaryTableRva),
+                static_cast<unsigned long long> (s.primaryTableRva), static_cast<unsigned long long> (s.nameSlotRva),
+                static_cast<unsigned long long> (s.nodeTableRva), static_cast<unsigned long long> (s.nodeNameSlotRva),
+                static_cast<unsigned long long> (s.stringTableRva), static_cast<unsigned long long> (s.stringReadSlotRva), s.fixtureNameMatch,
+                static_cast<unsigned long long> (s.routingTableRva), static_cast<unsigned long long> (s.routingSlotRva));
+            record (role,event);
+        }
+    }
+    // Candidate logging below does not invoke any functions; the gated test above is separate.
+    for (int slot : {0, 1, 2, 28}) {
+        const void* target = nullptr;
+        char label[64] {};
+        std::snprintf (label, sizeof label, "root.slot%d.candidate", slot);
+        auto at = reinterpret_cast<uintptr_t> (table) + sizeof (void*) * slot;
+        if (readLocal (reinterpret_cast<void*> (at), &target, sizeof target))
+            moduleCandidate (role, label, target, true);
+        else
+            record (role, label, kResultFalse);
+    }
 }
 
 class Probe final : public SingleComponentEffect, public IProjectPlugin, public IProjectPlugin2
@@ -92,7 +228,7 @@ public:
 	{
 		auto status = CubaseHost::readProject (context, [&] (const char* step, tresult result) {
 			record (role, std::strcmp (step, "IHostClasses") ? step : event, result);
-		});
+		}, [&] (FUnknown* root) { observeRootLayout (role, root); });
 		if (status.information)
 		{
 			char countEvent[64];

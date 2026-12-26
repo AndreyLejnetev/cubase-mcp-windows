@@ -28,6 +28,8 @@ defaults:
 
 jobs:
   windows:
+    # The independent Windows alpha is source-only; do not run upstream signing/publishing on its tags.
+    if: github.event_name != 'push' || !contains(github.ref_name, '-alpha')
     permissions:
       contents: read
       id-token: write

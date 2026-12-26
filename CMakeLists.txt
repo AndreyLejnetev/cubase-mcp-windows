@@ -166,22 +166,41 @@ if(WIN32)
     target_compile_definitions(cubase-mcp-windows-image-test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN CUBASE_MCP_ABI_TEST)
     target_compile_options(cubase-mcp-windows-image-test PRIVATE /utf-8 /bigobj)
 
+    # Diagnostic only: a static inventory can compare supported pattern sets without
+    # assuming the original reference image or executing any installed host code.
+    if(CUBASE_MCP_WINDOWS_ARCH STREQUAL "x64")
+        add_executable(cubase-mcp-windows-image-inventory tests/windows/abi_inventory.cpp source/windows_host.cpp source/windows_resolver.cpp)
+        target_include_directories(cubase-mcp-windows-image-inventory PRIVATE source third_party ${vst3sdk_SOURCE_DIR})
+        target_compile_definitions(cubase-mcp-windows-image-inventory PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN CUBASE_MCP_ABI_TEST)
+        target_compile_options(cubase-mcp-windows-image-inventory PRIVATE /utf-8 /bigobj)
+        add_test(NAME windows-image-inventory-invalid COMMAND cubase-mcp-windows-image-inventory "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
+        set_tests_properties(windows-image-inventory-invalid PROPERTIES WILL_FAIL TRUE)
+        add_test(NAME windows-image-shape-synthetic COMMAND cubase-mcp-windows-image-inventory --selftest)
+    endif()
+
     smtg_add_vst3plugin(CubaseMCPProbe
         tests/windows/project_probe.cpp
         source/iids.cpp
         ${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/vstsinglecomponenteffect.cpp
     )
+    target_link_libraries(CubaseMCPProbe PRIVATE bcrypt version advapi32)
     foreach(target CubaseMCP CubaseMCPProbe)
         target_include_directories(${target} PRIVATE source)
         target_compile_definitions(${target} PRIVATE CUBASE_MCP_VERSION_STR="${PROJECT_VERSION}" CUBASE_MCP_STATUS_PROVIDER NOMINMAX)
-        target_link_libraries(${target} PRIVATE sdk comctl32)
+        target_link_libraries(${target} PRIVATE sdk comctl32 bcrypt advapi32)
     endforeach()
     add_executable(cubase-mcp-stdio source/windows_stdio.cpp source/stdio_bridge.cpp)
-    target_link_libraries(cubase-mcp-stdio PRIVATE cubase-mcp-skills ws2_32 version)
+    target_link_libraries(cubase-mcp-stdio PRIVATE cubase-mcp-skills ws2_32 version bcrypt advapi32)
     target_compile_options(cubase-mcp-stdio PRIVATE /utf-8)
     target_compile_definitions(cubase-mcp-stdio PRIVATE WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
     target_include_directories(cubase-mcp-stdio PRIVATE third_party ${vst3sdk_SOURCE_DIR})
     target_compile_definitions(cubase-mcp-stdio PRIVATE CUBASE_MCP_VERSION_STR="${PROJECT_VERSION}" NOMINMAX)
+    add_executable(cubase-mcp-windows-tracks-test tests/windows/track_snapshot_test.cpp)
+    target_include_directories(cubase-mcp-windows-tracks-test PRIVATE source)
+    target_compile_definitions(cubase-mcp-windows-tracks-test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_options(cubase-mcp-windows-tracks-test PRIVATE /utf-8)
+    target_link_libraries(cubase-mcp-windows-tracks-test PRIVATE bcrypt version advapi32)
+    add_test(NAME windows-track-snapshot COMMAND cubase-mcp-windows-tracks-test)
     add_executable(cubase-mcp-probe-test tests/windows/probe_test.cpp source/iids.cpp)
     target_include_directories(cubase-mcp-probe-test PRIVATE source)
     target_link_libraries(cubase-mcp-probe-test PRIVATE pluginterfaces)

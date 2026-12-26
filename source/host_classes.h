@@ -35,7 +35,7 @@ struct ProjectStatus
 };
 
 // Called only on the host's UI thread. The active project is borrowed.
-template<class Log> ProjectStatus readProject (FUnknown* context, Log log)
+template<class Log, class ObserveRoot> ProjectStatus readProject (FUnknown* context, Log log, ObserveRoot observeRoot)
 {
 	ProjectStatus status;
 	tresult r;
@@ -66,8 +66,14 @@ template<class Log> ProjectStatus readProject (FUnknown* context, Log log)
 		auto root = query<FUnknown> (active, projectObject2, r);
 		status.root = root != nullptr;
 		log ("activeProject.IProjectObject2", r);
+        if (root) observeRoot (root.get ());
 	}
 	return status;
+}
+
+template<class Log> ProjectStatus readProject (FUnknown* context, Log log)
+{
+    return readProject (context, log, [] (FUnknown*) {});
 }
 
 } // namespace Steinberg::CubaseHost

@@ -20,6 +20,7 @@
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
+#include "pluginterfaces/base/ibstream.h"
 #include <atomic>
 
 #include <algorithm>
@@ -102,6 +103,31 @@ public:
         return kResultOk;
     }
 
+    // The bypass is a standard VST3 parameter. Persist it in a tiny versioned
+    // component state and restore the controller and processing value together.
+    tresult PLUGIN_API getState (IBStream* stream) override
+    {
+        if (!stream) return kInvalidArgument;
+        char state[5] {'C','M','B','1',char (bypassed.load () ? 1 : 0)};
+        int32 written = 0;
+        return stream->write (state, sizeof state, &written) == kResultOk && written == sizeof state ? kResultOk : kResultFalse;
+    }
+
+    tresult PLUGIN_API setState (IBStream* stream) override
+    {
+        if (!stream) return kInvalidArgument;
+        char state[5] {};
+        int32 count = 0;
+        const auto result = stream->read (state, sizeof state, &count);
+        // Older versions wrote no component state. Preserve the existing
+        // parameter for that legacy empty stream instead of resetting it.
+        if (!count) return kResultOk;
+        if (result != kResultOk || count != sizeof state || std::memcmp (state,"CMB1",4) || (state[4] != 0 && state[4] != 1))
+            return kResultFalse;
+        return setParamNormalized (kBypass, state[4] ? 1.0 : 0.0);
+    }
+
+    tresult PLUGIN_API setComponentState (IBStream* stream) override { return setState (stream); }
     tresult PLUGIN_API setParamNormalized (ParamID id, ParamValue value) override
     {
         const auto result = SingleComponentEffect::setParamNormalized (id, value);

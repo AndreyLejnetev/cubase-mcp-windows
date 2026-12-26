@@ -5,11 +5,17 @@
 #include <commctrl.h>
 #include "host_classes.h"
 #include "projectplugin_iface.h"
+#include "windows_track_wire.h"
+
+#ifdef CUBASE_MCP_STATUS_PROVIDER
+#include "windows_track_snapshot.h"
+#include <memory>
+#endif
 
 namespace CubaseMcp::Windows {
 
-// A message-only window dispatches the one read on Cubase's UI thread. The protocol
-// carries only scalar flags and a count. No pointers, strings, edit requests or audio.
+// A message-only window dispatches bounded reads on Cubase's UI thread. Status
+// carries scalar flags and count; track requests use a same-owner local section.
 inline constexpr wchar_t endpoint[] = L"CubaseMCP.Status.1.1AE541B1";
 inline constexpr UINT getStatus = WM_APP + 0x341;
 enum Flags : DWORD_PTR
@@ -46,9 +52,42 @@ class StatusProvider
 		return flags;
 	}
 
+    LRESULT snapshot (WPARAM sender, LPARAM requestNonce)
+    {
+        using namespace Tracks;
+        if (!sender || !requestNonce || uint64_t (sender) > MAXDWORD) return 0;
+        const auto client = DWORD (sender);
+        const auto nonce = uint64_t (requestNonce);
+        Mapping wire;
+        if (!wire.open (GetCurrentProcessId (), client, nonce)) return 0;
+        // Never traverse against shared memory, which the caller could change
+        // while the request is in flight. Work on a private bounded snapshot.
+        auto output = std::make_unique<Snapshot> ();
+        output->hostPid = GetCurrentProcessId ();
+        output->clientPid = client;
+        output->nonce = nonce;
+        output->state = State::Unsupported;
+        if (reading || !context) output->state = State::Busy;
+        else if (!projectPlugin && Layout::supportedHost ()) {
+            reading = true;
+            try {
+                output->state = State::NoProject;
+                auto status = Steinberg::CubaseHost::readProject (context, [] (const char*, Steinberg::tresult) {},
+                    [&] (Steinberg::FUnknown* root) { output->state = Layout::capture (reinterpret_cast<uintptr_t> (root), *output); });
+                if (!status.information || (status.active && !status.root)) output->state = State::Unsupported;
+            } catch (...) { output->state = State::Fault; output->count = 0; }
+            reading = false;
+        }
+        if (output->state != State::Complete && output->state != State::Partial) output->count = 0;
+        std::memcpy (wire.data, output.get (), sizeof (Snapshot));
+        return 1;
+    }
 	static LRESULT CALLBACK dispatch (HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data)
 	{
 		auto& self = *reinterpret_cast<StatusProvider*> (data);
+        if (msg == Tracks::getTracks) {
+            try { return self.snapshot (w, l); } catch (...) { return 0; }
+        }
 		if (msg == getStatus && !w && !l)
 		{
 			if (self.reading || !self.context) return 0;

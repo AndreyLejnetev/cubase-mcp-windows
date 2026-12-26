@@ -4,6 +4,25 @@ All notable changes to Cubase MCP. Versions follow [Semantic Versioning](https:/
 describes the MCP tool interface (tool names, parameters, results); support for new Cubase builds can come in any
 release.
 
+## Windows port v0.1.0-alpha (2026-12-27)
+
+Independent, source-only fork prerelease based on upstream 1.0.3. Upstream
+version history and code paths below are retained; this fork tag does not
+represent a new upstream version or a signed installer.
+
+- Add a read-only Cubase 15 Windows x64 compatibility stdio path with
+  `cubase_status` and `cubase_list_tracks`, explicit unsupported/partial results,
+  nested folder hierarchy, Unicode names and bounded same-user IPC.
+- Recognize audio, MIDI, folder and audio bus project nodes; fail closed for
+  unknown layouts or unverified host builds. No editing or audio rendering.
+- Verify the production Insert (not the Probe) on Cubase Pro 15.0.6.139: four
+  consecutive calls returned all five fixture objects with exact names/types
+  and parent indices. The host exited normally and subsequent results were empty
+  and disconnected. Cubase 16 and other 15 builds remain unverified by this fork.
+- Fix VST3 bypass state synchronisation. 16/16 automated tests and 47/47 VST3
+  validator cases passed for both plug-in bundles.
+- Document source build, local installation, MCP configuration and limitations.
+
 ## [Unreleased]
 
 ### Changed
