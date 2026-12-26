@@ -15842,6 +15842,8 @@ static Result callTool (const std::string& name, const json& args, CallContext* 
 			return r;
 		}
 		if (!RecoverySnapshot::Notes::supported (name)) gExpectedNotes = {};
+		try { Watch::observeProject (); }
+		catch (const std::exception& e) { log ("tool %s: the project is not observed: %s", name.c_str (), e.what ()); }
 		clientChange.emplace (); // pending user edits are recorded first; completion also runs on exceptions
 	}
 	int stepsBefore = P::undoStepsRecorded ();

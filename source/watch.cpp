@@ -683,15 +683,28 @@ static void unwatch ()
 	gWatched = nullptr;
 }
 
-/** The active project: opened, closed, switched. Caller holds gStateMutex. */
-static void checkProject ()
+/** Registers for the change notifications of the active project. ident holds a reference, which goes to the watcher.
+ *  A project registered again may have been edited unseen in between: that counts like an edit by hand, so an undo
+ *  of what was changed before is no longer taken for safe. */
+static bool observe (const std::string& id, FUnknown* ident)
 {
-	std::string id;
-	FUnknown* ident = P::projectIdentity (&id, true);
+	static std::set<std::string> seen;
+	if (!dependency (ident, true))
+		return false;
+	gWatched = ident;
+	if (!seen.insert (id).second)
+		++gHandEdits;
+	return true;
+}
+
+/** Takes the active project (null: none is open) for the watched one: opened, closed, switched. ident holds a
+ *  reference. Caller holds gStateMutex. */
+static void adoptProject (const std::string& id, FUnknown* ident)
+{
 	if (id == gProjectId)
 	{
-		if (ident && !gWatched && dependency (ident, true)) gWatched = ident;
-		else if (ident) P::releaseIdentity (ident);
+		if (ident && !gWatched && observe (id, ident)) return;
+		if (ident) P::releaseIdentity (ident);
 		return;
 	}
 	json brief;
@@ -719,9 +732,7 @@ static void checkProject ()
 	}
 	gProjectName = brief.value ("name", "");
 	gProjectTracks = brief.value ("tracks", -1);
-	if (dependency (ident, true))
-		gWatched = ident; // keeps the reference
-	else
+	if (!observe (id, ident))
 	{
 		log ("watch: cannot register for change notifications of %s", id.c_str ());
 		P::releaseIdentity (ident);
@@ -729,6 +740,14 @@ static void checkProject ()
 	// Baselines are read on demand in later bounded passes.
 	gDirty = true;
 	Events::emit ("project.opened", {{"project", projectRef ()}, {"summary", label (gProjectName) + " is now the open project"}}, "user");
+}
+
+/** The active project, read by the watcher. Caller holds gStateMutex. */
+static void checkProject ()
+{
+	std::string id;
+	FUnknown* ident = P::projectIdentity (&id, true);
+	adoptProject (id, ident);
 }
 
 /** The selection, while somebody listens; reported once it stayed the same for two reads. Caller holds gStateMutex. */
@@ -939,13 +958,30 @@ static bool lockStateForTool (std::unique_lock<std::timed_mutex>& l, std::string
 	return true;
 }
 
-void settleClientChange ()
+static bool onMainThread ()
 {
 #ifdef _WIN32
-	if (Windows::onUIThread ())
+	return Windows::onUIThread ();
 #else
-	if (pthread_main_np ())
+	return pthread_main_np () != 0;
 #endif
+}
+
+void observeProject ()
+{
+	if (!gRunning || onMainThread ())
+		return;
+	std::unique_lock<std::timed_mutex> l (gStateMutex, std::defer_lock);
+	if (!lockStateForTool (l))
+		return; // Cubase is blocked: the change itself reports it
+	std::string id;
+	if (FUnknown* ident = P::projectIdentity (&id, true)) // no project, or not readable now: the watcher finds out
+		adoptProject (id, ident);
+}
+
+void settleClientChange ()
+{
+	if (onMainThread ())
 		return;
 	long long wait = 0;
 	{

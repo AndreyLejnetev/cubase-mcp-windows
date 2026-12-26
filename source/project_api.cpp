@@ -4806,6 +4806,8 @@ std::vector<Param> paramsOf (void* ctl, int slot, const char* group)
 		}
 		catch (const std::exception&) // a field not found in this build: use Cubase's own copy below
 		{
+			if (BackgroundRead::interrupted ())
+				throw; // the read only ran out of its time: it goes on later, with the plug-in's own names
 		}
 		if (!viaVst3) // alternative: the copy Cubase made from the same ParameterInfo (raw offsets, checked)
 			p.title = paramString (v, Offset::ParamTitle), p.units = paramString (v, Offset::ParamUnits);

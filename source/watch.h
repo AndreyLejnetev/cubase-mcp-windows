@@ -33,6 +33,9 @@ unsigned long long revision ();
 nlohmann::json status ();
 /** Stops it and removes the change notification of the open project. */
 void stop ();
+/** Before a tool changes the project: makes sure its change notifications are received, also when nobody listens to
+ *  events. Without them an edit by hand after that change would go unseen, and an undo would take it back. */
+void observeProject ();
 /** How many times the project's undo history changed without a tool changing it (a hand edit, an undo in Cubase),
     counted from Cubase's change notifications, also when the content ends up as it was (an edit and its undo).
     withPending: also a notification not yet taken by the watcher (read right before deciding on an undo). */

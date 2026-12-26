@@ -31,6 +31,9 @@ release.
 - Right after Cubase starts, `analyze_audio`, `export_mix`, `save_project` and other tools no longer fail with
   "native dependency ... is not prepared". Each tool now prepares everything it needs. A read that still finds
   something missing prepares it and runs again; an edit is never repeated.
+- `revert_changes` no longer takes back an edit by hand when no client listens to events. The project is now
+  observed from the first change on. An edit within a second after a client's change can still go unnoticed.
+- Plug-in parameter names come from the plug-in also when a background read runs out of its time budget.
 
 ## [1.0.3] - 2026-12-23
 
