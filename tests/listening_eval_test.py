@@ -215,11 +215,23 @@ try:
     report(le.skills_dirs({}) == [os.path.join(".agents", "skills")] and
            le.skills_dirs({"CUBASE_MCP_EVAL_SKILLS_DIR": "skills" + os.pathsep + "x/skills"}) == ["skills", "x/skills"],
            "live runner: the skills go where the client loads them (.agents/skills unless set)")
-    try:
-        le.skills_dirs({"CUBASE_MCP_EVAL_SKILLS_DIR": "../outside"})
-        report(False, "live runner: a skills folder outside the run's folder is refused")
-    except ValueError:
-        report(True, "live runner: a skills folder outside the run's folder is refused")
+    invalid_dirs = ["../outside", "skills/../outside", os.path.abspath(tmp)]
+    valid_dirs = ["skills", "x/skills", "./skills", "skills..backup"]
+    if os.name == "nt":
+        invalid_dirs += [r"..\outside", r"skills\../outside", r"skills/..\outside",
+                         r"\outside", r"C:\outside", "C:outside", r"\\server\share\skills"]
+        valid_dirs += [r"x\skills", r"x\nested/skills"]
+    else:
+        valid_dirs += [r"skills\name"]
+    for folder in invalid_dirs:
+        try:
+            le.skills_dirs({"CUBASE_MCP_EVAL_SKILLS_DIR": folder})
+            report(False, f"live runner: external skills path is refused: {folder}")
+        except ValueError:
+            report(True, f"live runner: external skills path is refused: {folder}")
+    for folder in valid_dirs:
+        report(le.skills_dirs({"CUBASE_MCP_EVAL_SKILLS_DIR": folder}) == [folder],
+               f"live runner: relative skills path is preserved: {folder}")
     # cubase-tool-guide is a map of the tools, not a listening workflow: tests/skills_test.py checks it against tools/list
     workflows = set(os.listdir(skills_dir)) - {"cubase-tool-guide"}
     report({c["skill"] for c in cases["cases"]} >= workflows, "every listening skill has an evaluation case",

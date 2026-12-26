@@ -366,7 +366,9 @@ def skills_dirs(env=os.environ):
     (several separated by os.pathsep), where the client loads Agent Skills from; .agents/skills by default"""
     dirs = [d for d in env.get("CUBASE_MCP_EVAL_SKILLS_DIR", os.path.join(".agents", "skills")).split(os.pathsep) if d]
     for d in dirs:
-        if os.path.isabs(d) or ".." in d.split(os.sep):
+        # Windows accepts both separators; POSIX treats backslashes as filename characters.
+        normalized = d.replace(os.altsep, os.sep) if os.altsep else d
+        if os.path.splitdrive(d)[0] or normalized.startswith(os.sep) or ".." in normalized.split(os.sep):
             raise ValueError(f"CUBASE_MCP_EVAL_SKILLS_DIR: '{d}' must be a folder inside the run's folder")
     return dirs
 
