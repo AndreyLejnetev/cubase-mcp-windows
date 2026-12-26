@@ -271,8 +271,21 @@ def lufs(frm=1, to=3):
     return None if r.get("silent") else r["loudness"]["integrated_lufs"], r
 
 
+def shared_lufs(*ranges):
+    """Same mixer state in the suite's fixed 120 BPM, 4/4 passages only."""
+    first = int(min(a for a, _ in ranges))
+    end = math.ceil(max(b for _, b in ranges))
+    windows = [{"from_s": (a - first) * 2, "to_s": (b - first) * 2} for a, b in ranges]
+    r = tool("analyze_audio", {"from": first, "to": end, "windows": windows, "timeline": "none"})
+    return [None if w["silent"] else w["loudness"]["integrated_lufs"] for w in r["windows"]]
+
+
 def expect_lufs(name, want, frm=1, to=3, tol=0.6):
     got, _ = lufs(frm, to)
+    return check_lufs(name, want, got, tol)
+
+
+def check_lufs(name, want, got, tol=0.6):
     if want is None:
         return report(got is None, name, f"{got} (want silence)")
     return report(got is not None and abs(got - want) <= tol, name, f"{got} LUFS (want {want} ± {tol})")
@@ -903,13 +916,31 @@ def main():
         tool("import_audio", {"track_name": C, "files": [{"path": mid2, "pos": 1}]})
         created.append(C)
         tool("set_mixer", {"track": C, "solo": True})  # a solo the renders must leave as it was
-        r = tool("analyze_audio", {"from": 1, "to": 3, "tracks": [A], "timeline": "none"})
+        windows = [{"from_s": 0, "to_s": 1}, {"from_s": 1, "to_s": 2}]
+        def buttons():
+            return {v["id"]: (v.get("mute"), v.get("solo")) for v in tool("get_mixer")["channels"]}
+        prior = buttons()
+        r = tool("analyze_audio", {"from": 1, "to": 3, "tracks": [A], "timeline": "none", "windows": windows})
+        report(buttons() == prior, "solo analysis restores the entire mixer including derived mutes and output")
+        saved = tool("analyze_audio", {"file": r["file"], "revision": r["revision"], "windows": windows, "timeline": "none"})
+        report(len(r["windows"]) == 2 and r["windows"] == saved["windows"] and saved["revision"] == r["revision"]
+               and all(abs(w["loudness"]["integrated_lufs"] + 20) < .6 for w in saved["windows"]),
+               "two windows from one solo render agree with verified file analysis")
+        bad, why = tool_error("analyze_audio", {"file": r["file"], "revision": "stale"})
+        report(bad and "revision" in why, "refuse stale render revision")
         got = r["loudness"]["integrated_lufs"]
         report(got is not None and abs(got + 20) <= 0.6, "analyze_audio tracks: only the given track", f"{got} LUFS {r.get('tracks')}")
         solos = {c["track"]: c.get("solo") for c in tool("get_mixer")["channels"]}
         report(solos.get(C) is True and solos.get(A) is False and solos.get(B) is False,
                "analyze_audio tracks: solo buttons restored", str({k: v for k, v in solos.items() if k.startswith(PREFIX)}))
         tool("set_mixer", {"track": C, "solo": False})
+        tool("set_mixer", {"track": B, "mute": True})
+        tool("set_mixer", {"track": C, "solo": True})
+        prior = buttons()
+        bad, why = tool_error("analyze_audio", {"from": 1, "to": 2, "tracks": [B]})
+        report(bad and "muted" in why and buttons() == prior, "rejected muted solo restores manual mute and previous solo")
+        tool("set_mixer", {"track": C, "solo": False})
+        tool("set_mixer", {"track": B, "mute": False})
         cur35 = tool("get_events", {"types": ["render.finished"]}, client="cubase-mcp live test (watching)").get("cursor")  # a client is not told its own
         cmp = tool("compare_tracks", {"tracks": [A, B, C], "from": 1, "to": 3})
         bad35, _ = tool_error("compare_tracks", {"tracks": [A, "No Such Track 35"], "from": 1, "to": 3})
@@ -2012,8 +2043,7 @@ def main():
                                                         "points": [{"pos": 2, "normalized": 0.5}]})
         report(swapped and "stale target" in m_sw and "lane" not in tool("get_automation", {"track": A, "target": pt}),
                "write_automation: a plug-in target naming another plug-in than the slot holds is refused", m_sw[:150])
-        base2, _ = lufs(2, 2.75)
-        base3, _ = lufs(3, 3.75)
+        base2, base3 = shared_lufs((2, 2.75), (3, 3.75))
         cs = tool("begin_changes", {"name": "LiveTest send and plug-in lanes"})["change_set"]
         # the send's points after the measured bars 2-3, so only the filter is heard there
         ws = tool("write_automation", {"track": A, "target": st, "points": [{"pos": 4, "value": -12}, {"pos": 5, "value": -12},
@@ -2036,8 +2066,7 @@ def main():
                                                    "change": -2, "from": 1, "to": 3})
         report(bad_s and "follows its automation" in m_s and bad_p and "follows its automation" in m_p,
                "tune_to_target refuses an automated send and an automated plug-in parameter (#60)", f"{m_s[:100]} | {m_p[:100]}")
-        got2, _ = lufs(2, 2.75)
-        got3, _ = lufs(3, 3.75)
+        got2, got3 = shared_lufs((2, 2.75), (3, 3.75))
         moved = [abs((g if g is not None else -99) - b) for g, b in ((got2, base2), (got3, base3)) if b is not None]
         report(moved and max(moved) > 6, "the plug-in lane is audible in the render (cutoff at its ends)",
                f"bar 2 {base2} -> {got2}, bar 3 {base3} -> {got3} LUFS")
@@ -2349,8 +2378,7 @@ def main():
         m = ex["measured"]
         report(m["loudness_change_lu"] is not None and m["loudness_change_lu"] < -0.3 and ex.get("verified") is not False,
                "try_mix_experiment: the dip is written and measured in the mix", json.dumps(m)[:300])
-        lufs_in, _ = lufs(2.2, 2.8)
-        lufs_out, _ = lufs(3.5, 4.5)
+        lufs_in, lufs_out = shared_lufs((2.2, 2.8), (3.5, 4.5))
         report(lufs_in is not None and lufs_out is not None and lufs_in < lufs_out - 0.3, "try_mix_experiment: only inside the passage",
                f"{lufs_in} vs {lufs_out}")
         rb = tool("revert_changes", {"change_set": ex["change_set"], "confirm": True})
@@ -3579,8 +3607,9 @@ def main():
         report(t["start"] == "2.1.1.0" and abs(t["clip_offset_s"] - 2.0) < 1e-3 and abs(t["end_s"] - end0) < 1e-3,
                "update_events start trims the event (end stays)",
                f"{t['start']} offset {t['clip_offset_s']}")
-        expect_lufs("trimmed start: bar 1 silent", None, 1, 2)
-        expect_lufs("... the rest still in place", -20, 3, 4)
+        left, right = shared_lufs((1, 2), (3, 4))
+        check_lufs("trimmed start: bar 1 silent", None, left)
+        check_lufs("... the rest still in place", -20, right)
         t = tool("update_events", {"changes": [{"id": e, "start": 1}]})["events"][0]
         report(t["start"] == "1.1.1.0" and abs(t["clip_offset_s"]) < 1e-3, "update_events start back: the cut audio returns", str(t["clip_offset_s"]))
         expect_lufs("bar 1 audible again", -20, 1, 2)
@@ -4660,8 +4689,8 @@ def main():
             full = pool.submit(tool, "export_mix", {"from": 1, "to": 3})
             solo = pool.submit(tool, "export_mix", {"from": 1, "to": 3, "tracks": [O]})
             full_result, solo_result = full.result(), solo.result()
-        report(not tool("analyze_audio", {"file": full_result["file"]})["silent"] and
-               tool("analyze_audio", {"file": solo_result["file"]})["silent"],
+        report(not tool("analyze_audio", {"file": full_result["file"], "revision": full_result["revision"]})["silent"] and
+               tool("analyze_audio", {"file": solo_result["file"], "revision": solo_result["revision"]})["silent"],
                "export_mix: concurrent full and silent solo stay isolated")
         status = tool("cubase_status")
         rate = status["project"]["sample_rate"]

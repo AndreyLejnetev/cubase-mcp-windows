@@ -81,6 +81,13 @@ def export(count, muted=None):
         gain = math.sqrt(max(0, p*p + q*q - k*p*q)) * 2 / len(data) / .003
         if abs(gain - (i != muted)) > .04:
             bad.append((i + 1, gain))
+    if bad:
+        # Capture evidence before cleanup. Never retry a failed render as a pass.
+        tracks = {t["name"]: t for t in tool("project_overview")["tracks"]}
+        mixer = {c["track"]: c for c in tool("get_mixer")["channels"]}
+        for number, gain in bad[:5]:
+            name = f"LiveScale_{number}"
+            print("unexpected signal", name, gain, result["file"], tracks.get(name), mixer.get(name))
     require(not bad, "spectral contributions", count, "muted index", muted, "unexpected channels", bad)
 
 

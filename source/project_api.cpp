@@ -4298,7 +4298,7 @@ json setMixer (const json& args)
     return result;
 }
 
-json soloOnly (const json& tracks)
+json soloOnly (const json& tracks, json& recovery)
 {
 	return run ([&] {
 		Session s;
@@ -4327,21 +4327,25 @@ json soloOnly (const json& tracks)
 			bool wanted;
 		};
 		std::vector<Ch> chs;
-		json before = json::object ();
+		json before = json::object (), mutes = json::object (), targets = json::array (), buses = json::array ();
 		for (auto t : s.tracks ())
 		{
 			// output and input buses show solo while anything feeding them is soloed; soloing one explicitly
 			// makes everything routed to it audible, so they are never switched here
-			if (t->type == "output" || t->type == "input")
-				continue;
+			bool bus = t->type == "output" || t->type == "input";
 			Strip st;
 			if (!stripOf (*t, st) || !st.solo)
 				continue;
 			Ch c {idOf ("trk_", t->po), Session::name (t->po), st.solo, st.mute, vcall<int32> (st.solo, MixSlot::GetValue) != 0,
 			      want.count (t->po) != 0};
 			before[c.id] = c.on;
-			chs.push_back (c);
+			if (c.wanted) targets.push_back (c.id);
+			if (c.mute) mutes[c.id] = vcall<int32> (c.mute, MixSlot::GetValue) != 0;
+			if (bus) buses.push_back (c.id);
+			else chs.push_back (c);
 		}
+		// Publish recovery before the first edit, including on partial setup failure.
+		recovery = {{"project", idOf ("prj_", s.project)}, {"before", before}, {"mutes", mutes}, {"targets", targets}, {"buses", buses}};
 		// solos that are not wanted go off first, then the tracks asked for go on; a channel that follows them
 		// (an FX return they send to) is not touched, so it stays audible with them
 		for (auto& c : chs)
@@ -4351,14 +4355,18 @@ json soloOnly (const json& tracks)
 		// rest as muted). Cubase plays a soloed channel even while it is muted: a muted track is left unsoloed, so it
 		// stays silent as the mixer has it
 		json names = json::array (), muted = json::array ();
+		std::set<std::string> mutedIds;
 		for (auto& c : chs)
 			if (c.wanted && c.mute && vcall<int32> (c.mute, MixSlot::GetValue) != 0)
+			{
 				muted.push_back (c.name);
+				mutedIds.insert (c.id);
+			}
 		for (auto& id : tracks) // in the order asked for
 		{
-			std::string n = Session::name (s.track (id).po);
-			if (std::find (muted.begin (), muted.end (), json (n)) == muted.end () && std::find (names.begin (), names.end (), json (n)) == names.end ())
-				names.push_back (n);
+			auto* po = s.track (id).po;
+			if (!mutedIds.count (idOf ("trk_", po)))
+				names.push_back (Session::name (po));
 		}
 		if (names.empty ())
 		{
@@ -4369,7 +4377,7 @@ json soloOnly (const json& tracks)
 			                          "name other tracks");
 		}
 		for (auto& c : chs)
-			if (c.wanted && std::find (muted.begin (), muted.end (), json (c.name)) == muted.end () &&
+			if (c.wanted && !mutedIds.count (c.id) &&
 			    vcall<int32> (c.solo, MixSlot::GetValue) == 0)
 				editValue (c.solo, MixSlot::SetValue, (int32)1);
 		json out = {{"before", before}, {"tracks", names}};
@@ -4381,35 +4389,58 @@ json soloOnly (const json& tracks)
 
 void restoreSolo (const json& previous)
 {
-	run ([&] {
-		Session s;
-		if (!previous.is_object () || !previous.contains ("before") || !previous["before"].is_object ())
-			return json (); // soloOnly failed: nothing was switched
-		const json before = previous["before"];
-		std::set<std::string> asked;
-		for (auto& n : previous.value ("tracks", json::array ()))
-			if (n.is_string ())
-				asked.insert (n.get<std::string> ());
-		// the tracks that were soloed for the render go back first (the channels that followed them go back with
-		// them), then every other solo is set as it was, read fresh
-		for (int pass = 0; pass < 2; ++pass)
-			for (auto& [id, on] : before.items ())
+	if (previous.is_null ()) return;
+	const auto& before = previous.at ("before");
+	const auto& mutes = previous.at ("mutes");
+	const auto buses = previous.at ("buses").get<std::set<std::string>> ();
+	const auto targets = previous.at ("targets").get<std::set<std::string>> ();
+	// The host can still be leaving the export dialog. Retry on separate main-thread
+	// turns, outside the signal guard. Cancellation must not cancel recovery.
+	std::string last;
+	for (int attempt = 0; attempt < 12; ++attempt)
+	{
+		if (attempt) std::this_thread::sleep_for (std::chrono::milliseconds (50));
+		auto result = run ([&] () -> json {
+			Session s;
+			if (idOf ("prj_", s.project) != previous.at ("project"))
+				return {{"changed_project", true}};
+			std::map<std::string, Strip> strips;
+			for (auto* t : s.tracks ())
 			{
-				try
-				{
-					Node& t = s.track (json (id));
-					if ((pass == 0) != (asked.count (Session::name (t.po)) != 0))
-						continue;
-					Strip st;
-					if (stripOf (t, st) && st.solo && (vcall<int32> (st.solo, MixSlot::GetValue) != 0) != on.get<bool> ())
-						editValue (st.solo, MixSlot::SetValue, (int32)(on.get<bool> () ? 1 : 0));
-				}
-				catch (const std::exception&) // track gone meanwhile
-				{
-				}
+				auto id = idOf ("trk_", t->po);
+				if (!before.contains (id)) continue;
+				Strip st;
+				if (stripOf (*t, st) && st.solo) strips.emplace (id, st);
 			}
-		return json ();
-	});
+			auto on = [] (void* v) { return vcall<int32> (v, MixSlot::GetValue) != 0; };
+			// Clear temporary solos first. Derived mutes follow Cubase's solo graph.
+			// Never turn a derived mute into a permanent manual mute.
+			for (int pass = 0; pass < 3; ++pass)
+				for (auto& [id, st] : strips)
+				{
+					if (buses.count (id)) continue;
+					bool wanted = before.at (id).get<bool> ();
+					if ((wanted ? 2 : targets.count (id) ? 0 : 1) != pass) continue;
+					if (on (st.solo) != wanted)
+						editValue (st.solo, MixSlot::SetValue, (int32)wanted);
+				}
+			json mismatch = json::array ();
+			for (auto& [id, expected] : before.items ())
+			{
+				auto it = strips.find (id);
+				if (it == strips.end ()) { mismatch.push_back (id + " unavailable"); continue; }
+				auto& st = it->second;
+				if (on (st.solo) != expected.get<bool> ()) mismatch.push_back (id + " solo");
+				if (mutes.contains (id) && (!st.mute || on (st.mute) != mutes.at (id).get<bool> ()))
+					mismatch.push_back (id + " mute");
+			}
+			return mismatch;
+		});
+		if (result.is_array () && result.empty ()) return;
+		if (result.contains ("changed_project")) throw std::runtime_error ("project changed during solo recovery");
+		last = result.dump ();
+	}
+	throw std::runtime_error ("mixer restoration failed after export: " + last);
 }
 
 //------------------------------------------------------------------------

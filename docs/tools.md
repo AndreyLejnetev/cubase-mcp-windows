@@ -1299,10 +1299,14 @@ Measure a rendered section so changes can be judged by numbers: loudness (integr
 | `compare_to` | string |  | Earlier render (file path) to compare with, e.g. the 'file' of a previous analyze_audio |
 | `file` | string |  | Audio file to measure (WAV or AIFF). Default: render the mix of [from, to) now |
 | `from` | number or string |  | Position (format: see instructions) |
+| `revision` | string |  | With file: require this exact revision from export_mix or analyze_audio. Measures that recording, independent of later project edits. |
 | `section` | string |  | Cycle marker name: its range instead of from/to |
 | `timeline` | `bars` \| `even` \| `none` |  | Loudness timeline per bar (default when the project range is known), in even pieces, or none |
 | `to` | number or string |  | Position (format: see instructions) |
 | `tracks` | array of ['string', 'integer'] |  | Render only these tracks (as they sound in the mix, with their effects, groups and sends), not the whole mix. Cubase solos them for the render and restores the solo buttons after |
+| `windows` | array of objects |  | Measure up to 32 intervals on one shared recording, in seconds from its start. Each has independent loudness gating. Total window length at most twice the recording. |
+| `windows[].from_s` | number | yes | Start inclusive |
+| `windows[].to_s` | number | yes | End exclusive |
 
 ## preview_audio
 

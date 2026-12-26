@@ -77,6 +77,7 @@
 #include <deque>
 #include <set>
 #include <mutex>
+#include <condition_variable>
 #include <optional>
 #include <random>
 #include <stdexcept>
@@ -788,7 +789,11 @@ public:
 	}
 	~RenderWatch ()
 	{
-		stop = true;
+		{
+			std::lock_guard<std::mutex> guard (waitMutex);
+			stop = true;
+		}
+		wake.notify_all ();
 		if (thread.joinable ())
 			thread.join ();
 	}
@@ -806,18 +811,18 @@ private:
 			catch (const std::exception& e)
 			{
 				log ("render watch: %s", e.what ());
-				std::this_thread::sleep_for (std::chrono::milliseconds (250));
+				waitForPoll ();
 			}
 			catch (...)
 			{
-				std::this_thread::sleep_for (std::chrono::milliseconds (250));
+				waitForPoll ();
 			}
 	}
 	void watchLoop (std::chrono::steady_clock::time_point start)
 	{
 		while (!stop)
 		{
-			std::this_thread::sleep_for (std::chrono::milliseconds (250));
+			waitForPoll ();
 			if (stop)
 				break;
 			if (!ctx->cancelled && accessPaused ())
@@ -853,6 +858,13 @@ private:
 	std::filesystem::file_time_type since;
 	std::vector<long> before;
 	std::thread thread;
+	std::mutex waitMutex;
+	std::condition_variable wake;
+	void waitForPoll ()
+	{
+		std::unique_lock<std::mutex> lock (waitMutex);
+		wake.wait_for (lock, std::chrono::milliseconds (250), [this] { return stop.load (); });
+	}
 	std::atomic<bool> stop {false}, pressed {false};
 	int attempts = 0, sincePress = 0;
 };
@@ -1005,7 +1017,22 @@ static Render renderMix (const json& a, const P::TimeMap& tm, const std::string&
 	r.waitedForVoiceMs = waitForSungLine ();
 	// Cubase hands some edits to the engine on its next idle pass (audio event fades, undo of event volume):
 	// a render that starts right after an edit can play the old state. One pass takes well under 50 ms.
-	std::this_thread::sleep_for (std::chrono::milliseconds (150));
+	if (direct)
+	{
+		// Require two main-thread round trips across a quiet 50 ms interval.
+		// Under continuing notifications retain the previous 150 ms settling budget.
+		auto rev = Watch::revision ();
+		int quiet = 0;
+		for (int pass = 0; pass < 6 && quiet < 2; ++pass)
+		{
+			std::this_thread::sleep_for (std::chrono::milliseconds (25));
+			throwIfCancelled ();
+			if (P::projectId () != project.at ("id")) throw std::runtime_error ("project changed before render");
+			auto now = Watch::revision ();
+			quiet = now == rev ? quiet + 1 : 0;
+			rev = now;
+		}
+	}
 	// The project service accepts WAV. The MCP encoder owns the requested file format.
 	const std::string fmt = "WAV";
 	std::unique_lock<std::timed_mutex> exportLock (gExportMutex, std::defer_lock);
@@ -1013,16 +1040,15 @@ static Render renderMix (const json& a, const P::TimeMap& tm, const std::string&
 	throwIfCancelled ();
 	RenderingScope rendering; // the event watcher leaves the mixer and the transport alone meanwhile
 	json solo; // with 'tracks': only those are audible during the render, the solo state is restored after
-	if (a.contains ("tracks"))
-	{
-		solo = P::soloOnly (a["tracks"]);
-		if (solo.is_object () && solo.contains ("error")) // never render the whole mix in place of the tracks asked for
-			throw std::runtime_error (solo["error"].is_string () ? solo["error"].get<std::string> () : std::string ("cannot solo those tracks"));
-	}
-	json resp;
+	json recovery, resp;
 	bool cancelled = false;
 	try
 	{
+		if (a.contains ("tracks"))
+		{
+			solo = P::soloOnly (a["tracks"], recovery);
+			if (solo.contains ("error")) throw std::runtime_error (solo.at ("error").get<std::string> ());
+		}
 		namespace fs = std::filesystem;
 		fs::path dir; // of a direct render: known before it starts, so its progress can be read from the file
 		if (direct)
@@ -1065,13 +1091,12 @@ static Render renderMix (const json& a, const P::TimeMap& tm, const std::string&
 	}
 	catch (...)
 	{
-		if (!solo.is_null ())
-			P::restoreSolo (solo);
+		P::restoreSolo (recovery);
 		throw;
 	}
 	if (!solo.is_null ())
 	{
-		P::restoreSolo (solo);
+		P::restoreSolo (recovery);
 		r.tracks = solo["tracks"];
 	}
 	r.file = resp.value ("file_path", "");
@@ -10707,6 +10732,10 @@ t.push_back ({"list_presets",
 	              "did). Typical loop: analyze_audio -> edit -> analyze_audio with compare_to = the previous file. With 'baseline' (from "
 	              "measure_render_variation) each metric is judged against the normal variation of unchanged renders.",
 	              obj ({{"file", str ("Audio file to measure (WAV or AIFF). Default: render the mix of [from, to) now")},
+	                    {"revision", str ("With file: require this exact revision from export_mix or analyze_audio. Measures that recording, independent of later project edits.")},
+	                    {"windows", {{"type", "array"}, {"minItems", 1}, {"maxItems", 32},
+	                                 {"description", "Measure up to 32 intervals on one shared recording, in seconds from its start. Each has independent loudness gating. Total window length at most twice the recording."},
+	                                 {"items", obj ({{"from_s", number ("Start inclusive")}, {"to_s", number ("End exclusive")}}, {"from_s", "to_s"})}}},
 	                    {"from", kPos},
 	                    {"to", kPos},
 	                    {"tracks", kTracks},
@@ -10721,6 +10750,26 @@ t.push_back ({"list_presets",
 		              std::string mode = a.value ("timeline", "");
 		              std::optional<double> projectFrom; // project position of the file start, when known
 		              std::optional<Listening::BaselineKey> key; // what the render heard, for 'baseline'
+		              if (a.contains ("revision") && (!a.contains ("file") || !a["revision"].is_string () || a["revision"] == ""))
+		                  throw std::runtime_error ("revision requires file and a nonempty revision");
+		              if (a.contains ("file") && a.contains ("tracks"))
+		                  throw std::runtime_error ("tracks cannot change an existing file");
+		              std::vector<std::pair<double, double>> windows;
+		              if (a.contains ("windows"))
+		              {
+		                  const auto& list = a["windows"];
+		                  if (!list.is_array () || list.empty () || list.size () > 32)
+		                      throw std::runtime_error ("windows: expected 1 to 32 intervals");
+		                  for (const auto& w : list)
+		                  {
+		                      if (!w.is_object () || w.size () != 2 || !w.contains ("from_s") || !w.contains ("to_s") ||
+		                          !w["from_s"].is_number () || !w["to_s"].is_number ())
+		                          throw std::runtime_error ("windows: expected numeric from_s and to_s");
+		                      double start = w["from_s"], end = w["to_s"];
+		                      if (!(start >= 0 && end > start)) throw std::runtime_error ("windows: require 0 <= from_s < to_s");
+		                      windows.emplace_back (start, end);
+		                  }
+		              }
 		              Audio::Buffer buf;
 		              if (a.contains ("file"))
 		              {
@@ -10730,8 +10779,15 @@ t.push_back ({"list_presets",
 				                                        "(for bar labels); 'to'/'section' would be ignored. To measure a stretch of a "
 				                                        "file, cut it (listen.py ab FILE FILE --from S --to S --no-match) or render that "
 				                                        "range of the project");
-			              buf = Audio::read (path);
-			              out["file"] = path;
+			              if (a.contains ("revision") && fileRevision (path) != a["revision"])
+		                  throw std::runtime_error ("file revision mismatch before analysis");
+		              buf = Audio::read (path);
+		              if (a.contains ("revision"))
+		              {
+		                  if (fileRevision (path) != a["revision"]) throw std::runtime_error ("file revision changed during analysis");
+		                  out["revision"] = a["revision"];
+		              }
+		              out["file"] = path;
 			              if (a.contains ("baseline"))
 				              key = keyOfFile (path);
 			              if (a.contains ("from") && mode != "none")
@@ -10783,6 +10839,25 @@ t.push_back ({"list_presets",
 				              for (auto& sg : segs)
 					              sg.label = tm.format (*projectFrom + sg.from);
 			              }
+		              }
+		              double total = 0;
+		              for (auto [start, end] : windows)
+		              {
+		                  total += end - start;
+		                  if (end > buf.seconds () || total > 2 * buf.seconds () + 1e-9 ||
+		                      std::llround (end * buf.sampleRate) <= std::llround (start * buf.sampleRate))
+		                      throw std::runtime_error ("windows: outside recording, empty at sample rate or excessive total duration");
+		              }
+		              for (auto [start, end] : windows)
+		              {
+		                  throwIfCancelled ();
+		                  auto frameTime = [&] (double t) { return (std::llround (t * buf.sampleRate) + 0.25) / buf.sampleRate; };
+		                  auto part = Audio::slice (buf, frameTime (start), frameTime (end));
+		                  auto metrics = Audio::analyze (part);
+		                  metrics["from_s"] = start;
+		                  metrics["to_s"] = end;
+		                  metrics["frames"] = part.frames ();
+		                  out["windows"].push_back (std::move (metrics));
 		              }
 		              json res = Audio::analyze (buf, segs);
 		              if (a.contains ("compare_to"))

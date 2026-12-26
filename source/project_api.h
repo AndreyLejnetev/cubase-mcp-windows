@@ -96,7 +96,7 @@ nlohmann::json getRecordingSetup (const nlohmann::json& args);
 nlohmann::json setRecordingSetup (const nlohmann::json& args);
 /** Make exactly these tracks audible (solo them, release every other solo) for a render of their part of the mix.
  *  Returns the solo state before, for restoreSolo. Throws for tracks without an audio channel. */
-nlohmann::json soloOnly (const nlohmann::json& tracks);
+nlohmann::json soloOnly (const nlohmann::json& tracks, nlohmann::json& recovery);
 void restoreSolo (const nlohmann::json& previous);
 /** Where plug-in parameter names came from so far (cubase_status): the plug-in via VST3, Cubase's copy, none. */
 nlohmann::json parameterNameSources ();

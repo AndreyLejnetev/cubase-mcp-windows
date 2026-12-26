@@ -99,6 +99,27 @@ check_true("not silent", not r["silent"])
 s33 = sine(1000, -33, 20)
 check("integrated -33 dBFS sine", analyze(file=write("sine-33.wav", [s33, s33]))["loudness"]["integrated_lufs"], -33.0, 0.1)
 
+# Shared render windows are measured independently, including overlapping intervals.
+signal = s23[:48000] + [0.] * 48000
+shared = write("windows.wav", [signal, signal])
+intervals = [{"from_s": 1, "to_s": 2}, {"from_s": 0, "to_s": 1}, {"from_s": .125, "to_s": .875}]
+parts = analyze(file=shared, windows=intervals, timeline="none")["windows"]
+check_true("silent second, then signal", parts[0]["silent"] and not parts[1]["silent"])
+check("window LUFS", parts[1]["loudness"]["integrated_lufs"], -23, .1)
+check_true("preserve window order and frame boundaries", [v["frames"] for v in parts] == [48000, 48000, 36000])
+for invalid in [[], intervals * 12, intervals * 2, [{"from_s": 0, "to_s": 3}], [{"from_s": -1, "to_s": 1}],
+                [{"from_s": 1, "to_s": 1}], [{"from_s": 0, "to_s": .0000001}], [{"from_s": 0}]]:
+    try:
+        analyze(file=shared, windows=invalid)
+        check_true("reject invalid window", False)
+    except RuntimeError as err:
+        check_true("window validation", "windows" in str(err))
+try:
+    analyze(file=shared, revision="stale")
+    check_true("reject stale analysis input", False)
+except RuntimeError as err:
+    check_true("reject stale analysis input", "revision" in str(err))
+
 # 2. EBU 3341 case 3: gating (-36 / -23 / -36 dBFS for 10 / 60 / 10 s) reads -23 LUFS
 g = sine(1000, -36, 10) + sine(1000, -23, 60) + sine(1000, -36, 10)
 check("gated integrated", analyze(file=write("gate.wav", [g, g], kind="pcm16"))["loudness"]["integrated_lufs"], -23.0, 0.1)
