@@ -28,6 +28,9 @@ release.
   Cubase's native export the cancel had to wait until the render was finished.
 - Windows: `import_audio` with a stereo file no longer waits for the user. It confirms Cubase's question about the
   channel configuration for the track it has just created; the user's own tracks and the preference stay as they are.
+- Right after Cubase starts, `analyze_audio`, `export_mix`, `save_project` and other tools no longer fail with
+  "native dependency ... is not prepared". Each tool now prepares everything it needs. A read that still finds
+  something missing prepares it and runs again; an edit is never repeated.
 
 ## [1.0.3] - 2026-12-23
 

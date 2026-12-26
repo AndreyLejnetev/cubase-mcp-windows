@@ -2,6 +2,7 @@
 #pragma once
 #include <chrono>
 #include <functional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <mutex>
@@ -24,6 +25,15 @@ inline thread_local Budget* current = nullptr;
 inline thread_local double started = -1;
 inline thread_local unsigned unitDepth = 0;
 inline thread_local bool onHostUI = false;
+// The dependencies a tool call asked for on the UI thread before they were prepared (its worker thread reads them
+// after the call to Cubase came back, so there is no race).
+inline thread_local std::set<std::string>* unprepared = nullptr;
+struct CollectUnprepared {
+    std::set<std::string>* previous = unprepared;
+    explicit CollectUnprepared (std::set<std::string>* ids) { unprepared = ids; }
+    ~CollectUnprepared () { unprepared = previous; }
+    CollectUnprepared (const CollectUnprepared&) = delete;
+};
 struct UIScope {
     bool previous = onHostUI;
     UIScope () { onHostUI = true; }
@@ -56,8 +66,10 @@ inline void checkpoint (bool forcePolicy = false) {
 // Captured before dispatch, checked again on the UI thread, including queued jobs.
 inline std::function<void ()> guarded (const std::function<void ()>& fn) {
     auto* budget = current;
-    return [fn, budget] {
+    auto* missed = unprepared;
+    return [fn, budget, missed] {
         UIScope ui;
+        CollectUnprepared collect (missed);
         Scope scope (budget);
         const double previous = started;
         struct Finish {
@@ -81,12 +93,23 @@ inline std::function<void ()> guarded (const std::function<void ()>& fn) {
 // worker after releasing host/state locks, never in the UI read that requested it.
 inline void deferPreparation (std::function<void ()> prepare, const std::string& dependency = "") {
     if (!current) {
+        if (onHostUI && unprepared && !dependency.empty ()) unprepared->insert (dependency);
         if (onHostUI) throw std::runtime_error ("native dependency " + (dependency.empty () ? std::string () : "'" + dependency + "' ") + "is not prepared; retry after metadata discovery (no UI scan was run)");
         return;
     }
     current->prepare = std::move (prepare);
     current->interrupted = true;
     throw std::runtime_error ("background dependency discovery deferred to worker");
+}
+// Runs a read; when it failed for want of a dependency, prepares that one on this thread and reads again. Only for
+// work that may run twice: never for an edit.
+template<class Read, class Prepare> auto withPreparation (std::set<std::string>& missed, Read&& read, Prepare&& prepare) {
+    for (int attempt = 0;; ++attempt) {
+        missed.clear ();
+        try { return read (); }
+        catch (const std::exception&) { if (missed.empty () || attempt == 8) throw; }
+        prepare (missed);
+    }
 }
 // Reserve before enqueueing a synchronous UI job. Metadata workers use the same
 // gate, so they cannot take a resolver mutex halfway through a host mutation.

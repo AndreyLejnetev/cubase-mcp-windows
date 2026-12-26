@@ -6,6 +6,7 @@
 #include "tools.h"
 #include "windows_env.h"
 #include "windows_ui.h"
+#include "background_read.h"
 #include "events.h"
 #include "compat.h"
 #include "abi_resolver.h"
@@ -11893,7 +11894,7 @@ static const std::vector<Feature>& features ()
 	     {"GApplication::instance", "GApplication::activeDocument", "GApplication::saveDocument", "PArrangement::setPath", "PArrangement::isModified",
 	      "PArrangement::project", "PArrangement::fileVersion", "PSequencerApplication::writeProject", "PAppVersion::programName",
 	      "PAppVersion::programVersion", "PAppVersion::isSame", "SaveMode::flags", "UDesktop::instance", "UDesktop::isModal", "MProject::folder", "GDocument::path", "FNPath::FNPath",
-	      "FNPath::size", "FNPath::name", "FNPath::folder"},
+	      "FNPath::size", "FNPath::name", "FNPath::folder", "projectOf(MTrackEvent)"},
 	     [] { P::projectFile (); }},
 	    {"articulations", "Expression maps and articulations", {"get_expression_maps", "set_expression_map", "delete_expression_map", "get_articulations", "set_articulations"},
 	     {"CmAttributes::find", "MMidiTrack::setExpressionMap", "ExpressionMapPool::get", "ExpressionMapPool::createFromTrack", "ExpressionMapPool::remove", "ExpressionMap::articulationAt", "USlotVisuals::makeAttribute",
@@ -11946,7 +11947,8 @@ static const std::vector<Feature>& features ()
 	      "VstPresetMedium::kind", "ObjectList::init", "ObjectList::append", "ObjectList::destroy", "MediaApplier::instance", "MediaApplier::apply",
 	      "VSTChannel::ofTrack", "VSTChannel::inserts", "InsertSlots::firstFree", "InsertSlots::loadPreset"},
 	     [] { P::listPresets ({{"limit", 1}}); }},
-	    {"render", "Render and analyze audio", {"export_mix", "analyze_audio", "compare_tracks", "measure_render_variation", "watch_sound", "compare_structure", "export_delivery", "render_contexts", "tune_to_target", "review_mix", "try_mix_experiment"}, {},
+	    {"render", "Render and analyze audio", {"export_mix", "analyze_audio", "compare_tracks", "measure_render_variation", "watch_sound", "compare_structure", "export_delivery", "render_contexts", "tune_to_target", "review_mix", "try_mix_experiment"},
+	     {"FNPath::FNPath", "FNPath::size", "FNPath::name", "FNPath::folder"},
 	     [] {
 		     if (!HostBridge::instance ().hasHost ())
 			     throw std::runtime_error ("not connected to Cubase");
@@ -11983,7 +11985,8 @@ static std::vector<std::string> metadataFor (const std::string& tool, const json
     if (groups.empty () && projectReads.count (tool)) groups.insert ("read_project");
     // Composite tools can call several native subsystems. Their preflight includes
     // those subsystems; simple mixer/read/file requests do not pay for them.
-    if (groups.empty () || tool == "create_variations" || tool == "sing_melody")
+    if (groups.empty () || tool == "create_variations" || tool == "sing_melody" ||
+        tool == "audition_sounds" || tool == "find_similar_sounds")
         for (const auto& f : features ()) groups.insert (f.id);
     if (groups.count ("render") || groups.count ("presets") || groups.count ("effects")) {
         groups.insert ("mixer"); groups.insert ("effects");
@@ -11991,6 +11994,12 @@ static std::vector<std::string> metadataFor (const std::string& tool, const json
     if (groups.count ("tracks") || tool == "import_audio" || tool == "import_midi") {
         groups.insert ("mixer"); groups.insert ("effects"); groups.insert ("recording"); groups.insert ("articulations");
     }
+    if (tool == "quantize_audio") groups.insert ("render");
+    if (tool == "export_midi") groups.insert ("save"); // the default file name comes from the project's file
+    if (tool == "follow_chord_track") groups.insert ("edit_midi");
+    if (tool == "get_automation" || tool == "write_automation" || tool == "automation_gesture" || tool == "list_automation_targets" ||
+        tool == "set_sidechain")
+        groups.insert ("effects"); // values of plug-in parameters; what set_sidechain takes back needs the inserts
     if (groups.count ("edit_midi")) groups.insert ("lyrics");
     groups.insert ("read_project"); // recovery and validation read the project, too
     std::set<std::string> ids = {
@@ -11999,7 +12008,8 @@ static std::vector<std::string> metadataFor (const std::string& tool, const json
         "TrackVersions::count", "TrackVersions::at", "TrackVersions::active",
         "MAudioEvent::pitchFactor", "MAudioEvent::stretchFactor",
         "CmAttributes::find", "CmObject::attributes", "ScLyricAttrib::text",
-        "ScLyricAttrib::tail", "ScLyricAttrib::tailPosition", "ScLyricAttrib::language"
+        "ScLyricAttrib::tail", "ScLyricAttrib::tailPosition", "ScLyricAttrib::language",
+        "CmArray::count", "CmArray::items"
     };
     // Platform resolvers prepare search anchors transitively through these dependencies.
     for (const auto& f : features ())
@@ -12008,7 +12018,13 @@ static std::vector<std::string> metadataFor (const std::string& tool, const json
         for (auto id : {"MMacroCommand::add", "TrackVersions::activateCommand", "TrackVersions::activateSize", "Switch to Version undo name"}) ids.insert (id);
     if (groups.count ("arrangement"))
         for (auto id : {"MPlayOrderChangeActiveListCommand::create", "MPlayOrderChangeActiveListCommand::track", "MPlayOrderChangeActiveListCommand::chain"}) ids.insert (id);
-    if (tool == "get_arranger")
+    if (groups.count ("arrangement"))
+        for (auto id : {"projectOf(MTrackEvent)", "CommandManager::registerExecuted"}) ids.insert (id);
+    if (groups.count ("edit_midi")) // a note's articulations and lyric go with it
+        for (auto id : {"MAddData::MAddData", "MAddData::size"}) ids.insert (id);
+    if (tool == "get_chords_and_keys")
+        for (auto id : {"MTrackEvent::chordTrackParam", "PChordTrackParam::flags", "PChordTrackParam::mode", "PChordTrackParam::voice"}) ids.insert (id);
+    if (tool == "get_arranger" || tool == "export_mix") // export_mix renders an arranger chain, too
         for (auto id : {"MPlayOrderList::name", "CmLinkedList::at", "MPlayRangeTrackEvent::chains",
              "MPlayRangeTrackEvent::activeChain", "MPlayRangeListItem::event", "MPlayRangeListItem::repeats",
              "MPlayRangeListItem::fraction", "MEvent::controller", "IValue2::getInt"}) ids.insert (id);
@@ -15840,6 +15856,18 @@ static Result callTool (const std::string& name, const json& args, CallContext* 
 	json before, afterSnap, called = args;
 	bool haveBefore = false, haveAfter = false;
 	TransportCall transport (name, args);
+	// metadataFor names what a tool needs. What it misses is prepared here: a read then runs again, an edit never does
+	std::set<std::string> unprepared;
+	BackgroundRead::CollectUnprepared collect (&unprepared);
+	const auto prepare = [&] (const std::set<std::string>& ids) {
+		std::string list;
+		for (const auto& id : ids)
+			list += (list.empty () ? "" : ", ") + id;
+		log ("tool %s: prepared late: %s", name.c_str (), list.c_str ());
+		Abi::prepareMetadata ({ids.begin (), ids.end ()}, throwIfCancelled);
+	};
+	std::set<std::string> late; // what a step swallowed: at least the next call has it
+	const auto keepLate = [&] { late.insert (unprepared.begin (), unprepared.end ()); unprepared.clear (); };
 	try
 	{
 		json a = it->debug ? args : withMarkers (*it, checkArgs (*it, args));
@@ -15852,14 +15880,23 @@ static Result callTool (const std::string& name, const json& args, CallContext* 
 		{
 			try
 			{
-				before = rec->before (a);
+				before = BackgroundRead::withPreparation (unprepared, [&] { return rec->before (a); }, prepare);
 				haveBefore = true;
 			}
 			catch (const std::exception&) // the call itself reports what is wrong (no such track, slot ...)
 			{
 			}
 		}
-		json out = it->run (a);
+		keepLate ();
+		json out = changes || effects.writesFiles
+		               ? it->run (a)
+		               : BackgroundRead::withPreparation (unprepared, [&] {
+			                 tMedia.clear ();
+			                 tRendered.clear ();
+			                 tContentOnly = false;
+			                 return it->run (a);
+		                 }, prepare);
+		keepLate ();
 		r.structured = out.is_object () ? out : json {{"result", out}};
 		r.media = std::move (tMedia); // only a successful call attaches media (preview_audio with media: true)
 		tMedia.clear ();
@@ -15868,7 +15905,7 @@ static Result callTool (const std::string& name, const json& args, CallContext* 
 		{
 			try
 			{
-				afterSnap = rec->before (a);
+				afterSnap = BackgroundRead::withPreparation (unprepared, [&] { return rec->before (a); }, prepare);
 				haveAfter = true;
 			}
 			catch (const std::exception&)
@@ -15932,6 +15969,15 @@ static Result callTool (const std::string& name, const json& args, CallContext* 
 	}
 	if (changes)
 		clientChange.reset (); // finish attribution before transport events and response delivery
+	keepLate ();
+	if (!late.empty ())
+		try
+		{
+			prepare (late);
+		}
+		catch (const std::exception&) // cancelled: the next call prepares it
+		{
+		}
 	if (transport && !r.isError)
 	{ // play, stop, record: a transport event that is still to come is this client's (reading the cursor is no reason)
 		int lead = 0;

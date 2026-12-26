@@ -46,6 +46,28 @@ int main () {
     { Scope s (&b); check ("cold metadata is deferred", refused ([&] { deferPreparation ([&] { prepared = true; }); }) && !prepared); }
     b.prepare ();
     check ("metadata preparation runs without UI budget context", prepared && current == nullptr);
+    // A tool call learns which dependency was missing on the UI thread, prepares it and reads again.
+    {
+        std::set<std::string> missed, ready;
+        CollectUnprepared collect (&missed);
+        int reads = 0;
+        auto need = [&] (const char* id) { if (!ready.count (id)) deferPreparation ([] {}, id); };
+        auto read = [&] {
+            ++reads;
+            std::exception_ptr error;
+            auto job = guarded ([&] { need ("A"); need ("B"); });
+            std::thread ui ([&] { try { job (); } catch (...) { error = std::current_exception (); } }); ui.join ();
+            if (error) std::rethrow_exception (error);
+            return 42;
+        };
+        auto prepare = [&] (const std::set<std::string>& ids) { ready.insert (ids.begin (), ids.end ()); };
+        check ("a read runs again once its dependencies are prepared", withPreparation (missed, read, prepare) == 42 && reads == 3 && missed.empty ());
+        reads = 0;
+        check ("another failure is not repeated", refused ([&] { withPreparation (missed, [&] () -> int { ++reads; throw std::runtime_error ("x"); }, prepare); }) && reads == 1);
+        reads = 0;
+        check ("a dependency that stays missing ends the attempts", refused ([&] {
+            withPreparation (missed, [&] () -> int { ++reads; UIScope ui; deferPreparation ([] {}, "C"); return 0; }, prepare); }) && reads == 9);
+    }
     // A dense single collection must finish across many UI slices, reading each item once.
     CubaseMcp::ReadCursor<int> cursor;
     int fetched = 0, committed = 0, passes = 0;
