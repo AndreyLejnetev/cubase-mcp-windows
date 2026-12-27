@@ -6,9 +6,11 @@
 #include "host_classes.h"
 #include "projectplugin_iface.h"
 #include "windows_track_wire.h"
+#include "windows_mixer_wire.h"
 
 #ifdef CUBASE_MCP_STATUS_PROVIDER
 #include "windows_track_snapshot.h"
+#include "windows_mixer_snapshot.h"
 #include <memory>
 #endif
 
@@ -82,9 +84,47 @@ class StatusProvider
         std::memcpy (wire.data, output.get (), sizeof (Snapshot));
         return 1;
     }
+    LRESULT mixerSnapshot (WPARAM sender, LPARAM requestNonce)
+    {
+        if (!sender || !requestNonce || uint64_t(sender)>MAXDWORD) return 0;
+        const auto client=DWORD(sender);
+        const auto nonce=uint64_t(requestNonce);
+        Mixer::Mapping wire;
+        if (!wire.open(GetCurrentProcessId(),client,nonce)) return 0;
+        auto output=std::make_unique<Mixer::Snapshot>();
+        output->hostPid=output->tracks.hostPid=GetCurrentProcessId();
+        output->clientPid=output->tracks.clientPid=client;
+        output->nonce=output->tracks.nonce=nonce;
+        output->state=Tracks::State::Unsupported;
+        if (reading || !context) output->state=Tracks::State::Busy;
+        else if (!projectPlugin && Tracks::Layout::supportedHost()) {
+            reading=true;
+            try {
+                output->state=Tracks::State::NoProject;
+                auto status=Steinberg::CubaseHost::readProject(context,[] (const char*, Steinberg::tresult) {},
+                    [&] (Steinberg::FUnknown* root) { output->state=Mixer::Layout::capture(reinterpret_cast<uintptr_t>(root),*output); });
+                if (!status.information || (status.active && !status.root)) output->state=Tracks::State::Unsupported;
+            } catch (...) { output->state=Tracks::State::Fault; }
+            reading=false;
+        }
+        if (output->state!=Tracks::State::Complete && output->state!=Tracks::State::Partial) {
+            output->tracks.count=0;
+            // Do not retain any partially obtained names/values in the wire
+            // when the snapshot has failed.
+            for (auto& row : output->tracks.rows) row=Tracks::Row{};
+            for (auto& values : output->values) values=Mixer::Values{};
+        }
+        output->tracks.state=output->state;
+        output->count=output->tracks.count;
+        std::memcpy(wire.data,output.get(),sizeof(Mixer::Snapshot));
+        return 1;
+    }
 	static LRESULT CALLBACK dispatch (HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data)
 	{
 		auto& self = *reinterpret_cast<StatusProvider*> (data);
+        if (msg == Mixer::getMixer) {
+            try { return self.mixerSnapshot(w,l); } catch (...) { return 0; }
+        }
         if (msg == Tracks::getTracks) {
             try { return self.snapshot (w, l); } catch (...) { return 0; }
         }

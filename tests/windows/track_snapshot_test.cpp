@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Host-independent tests of the wire validation and bounded track-name reader.
 #include "windows_track_snapshot.h"
+#include "windows_mixer_snapshot.h"
+#include <limits>
 #include <memory>
 #include <cstdio>
 
@@ -55,11 +57,44 @@ static bool testWire () {
     client.data->count = 0;
     return responseValid (*client.data,pid,pid,nonce);
 }
+static bool testMixerWire () {
+    namespace M = CubaseMcp::Windows::Mixer;
+    const DWORD pid=GetCurrentProcessId();
+    const auto nonce=makeNonce();
+    M::Mapping client,host;
+    Mapping incompatible;
+    if(!nonce || !client.create(pid,pid,nonce) || incompatible.open(pid,pid,nonce) || !host.open(pid,pid,nonce)) return false;
+    auto& s=*host.data;
+    s.tracks.hostPid=s.hostPid; s.tracks.clientPid=s.clientPid; s.tracks.nonce=s.nonce;
+    s.state=s.tracks.state=State::Complete; s.count=s.tracks.count=2;
+    s.tracks.rows[0].type=Type::Audio; s.tracks.rows[1].type=Type::Midi;
+    s.values[0]={M::ChannelState::Complete,15,0.5f,1,0,0.25f};
+    if(!M::responseValid(s,pid,pid,nonce)) return false;
+    s.values[0].gain=std::numeric_limits<float>::quiet_NaN();
+    if(M::responseValid(s,pid,pid,nonce)) return false;
+    s.values[0].gain=0; s.values[0].pan=1.1f;
+    if(M::responseValid(s,pid,pid,nonce)) return false;
+    s.values[0].pan=0.5f; s.values[0].valid=7; s.values[0].state=M::ChannelState::Partial;
+    if(M::responseValid(s,pid,pid,nonce)) return false;
+    s.state=s.tracks.state=State::Partial;
+    if(!M::responseValid(s,pid,pid,nonce)) return false;
+    s.values[0].valid=0; s.values[0].state=M::ChannelState::Unavailable;
+    if(!M::responseValid(s,pid,pid,nonce)) return false;
+    s.values[1].valid=1;
+    if(M::responseValid(s,pid,pid,nonce)) return false;
+    s.values[1].valid=0; s.state=s.tracks.state=State::NoProject;
+    if(M::responseValid(s,pid,pid,nonce)) return false;
+    s.count=s.tracks.count=0;
+    if(!M::responseValid(s,pid,pid,nonce)) return false;
+    auto local=std::make_unique<M::Snapshot>();
+    return M::Layout::capture(0,*local)==State::Unsupported;
+}
 int main () {
     auto s = std::make_unique<Snapshot> ();
     if (!testNames ()) { std::puts ("bounded Unicode/name tests failed"); return 1; }
     if (!testWire ()) { std::printf ("local mapping validation failed: %lu\n",GetLastError ()); return 2; }
     if (Layout::capture (0, *s) != State::Unsupported) { std::puts ("unsupported host check failed"); return 3; }
-    std::puts ("Track name bounds, wire validation, same-owner mapping and unsupported host passed");
+    if (!testMixerWire ()) { std::puts ("Mixer wire validation failed"); return 4; }
+    std::puts ("Track and mixer wire validation, name bounds, same-owner mapping and unsupported host passed");
     return 0;
 }

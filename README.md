@@ -2,11 +2,12 @@
 
 # Cubase MCP
 
-> **Windows Cubase 15 port (v0.1.0-alpha).** This fork extends the original
+> **Windows Cubase 15 port (v0.2.0-alpha).** This fork extends the original
 > [Cubase MCP by Johann-Peter Hartmann](https://github.com/johannhartmann/cubase-mcp)
 > with a separately verified compatibility path for Cubase 15.0.6.139 on
-> Windows x64. The current implementation is read-only: `cubase_status` and
-> `cubase_list_tracks`, reached through `cubase-mcp-stdio --cubase 15` with the
+> Windows x64. The current implementation is read-only: `cubase_status`,
+> `cubase_list_tracks` and `cubase_get_mixer` (audio/bus gain, pan, mute and
+> effective solo), reached through `cubase-mcp-stdio --cubase 15` with the
 > **Cubase MCP Insert** in the active project. Other track kinds and host builds
 > may be unverified; incomplete results are reported explicitly. The upstream
 > feature and installer documentation below is not a claim that those editing

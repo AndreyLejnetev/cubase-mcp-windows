@@ -4,6 +4,27 @@ All notable changes to Cubase MCP. Versions follow [Semantic Versioning](https:/
 describes the MCP tool interface (tool names, parameters, results); support for new Cubase builds can come in any
 release.
 
+## Windows port v0.2.0-alpha (2026-12-27)
+
+Source-only independent prerelease. The original upstream version remains 1.0.3.
+
+- Add `cubase_get_mixer` to the Windows Cubase 15 compatibility stdio path:
+  report linear gain and dB, normalized/percent pan, mute and effective solo for
+  recognized audio tracks and audio buses. No write operation or arbitrary native
+  parameter lookup is exposed.
+- Use a separate bounded, same-user MIX1 IPC wire with strict validation and
+  preserve the existing TRK1 track wire. Missing or unsupported values are null;
+  zero gain is distinguished from unavailable gain.
+- Verify with the production Insert in Cubase Pro 15.0.6.139: Audio 01 at
+  -6 dB / L59 / mute or solo, independent Stereo Out at -3 dB, and project
+  switching A -> B -> A where identically named channels have distinct values.
+  Closing the active project returned no cached values. 16/16 automated tests
+  and 47/47 VST3 validator tests passed.
+- The alpha is experimentally verified on this one x64 host build only.
+  Other host builds, editions, input-only channels outside the project tree,
+  additional panner modes, track kinds, Cubase 16 and mixer writes remain
+  unverified. No installer or signing identity is included.
+
 ## Windows port v0.1.0-alpha (2026-12-27)
 
 Independent, source-only fork prerelease based on upstream 1.0.3. Upstream

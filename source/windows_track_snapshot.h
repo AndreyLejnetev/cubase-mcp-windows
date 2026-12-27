@@ -48,11 +48,12 @@ inline bool code (uintptr_t at, uintptr_t base) {
         !(m.Protect & (PAGE_GUARD | PAGE_NOACCESS)) &&
         (m.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
 }
-inline bool checkWitnesses (uintptr_t base) {
+template<size_t N>
+inline bool checkWitnessSet (uintptr_t base, const Witness (&set)[N]) {
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     if (BCryptOpenAlgorithmProvider (&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return false;
     bool ok = true;
-    for (auto w : witnesses) {
+    for (auto w : set) {
         std::array<unsigned char, 256> bytes {};
         std::array<unsigned char, 32> digest {};
         char hex[65] {};
@@ -65,6 +66,7 @@ inline bool checkWitnesses (uintptr_t base) {
     BCryptCloseAlgorithmProvider (algorithm, 0);
     return ok;
 }
+inline bool checkWitnesses (uintptr_t base) { return checkWitnessSet (base, witnesses); }
 inline bool table (uintptr_t object, uintptr_t expected, uintptr_t base) {
     return object && pointer (object) == base + expected;
 }
@@ -174,6 +176,9 @@ struct Walk {
     uintptr_t base;
     uintptr_t seen[maxObjects] {};
     bool partial = false, fault = false;
+    using Visitor = bool (*) (uintptr_t, uintptr_t, uint32_t, const Row&, void*);
+    Visitor visitor = nullptr;
+    void* visitorData = nullptr;
     bool walk (uintptr_t container, int32_t parent, unsigned depth) {
         if (depth >= maxDepth || output->count >= maxObjects) { partial = true; return false; }
         if (!(parent == -1 ? rootChain (container, base) : folderChain (container, base))) { partial = true; return false; }
@@ -204,6 +209,7 @@ struct Walk {
             const auto string = namedString (child, base, row.type);
             if (string) row.nameState = readName (string, row.name);
             if (row.nameState != NameState::Present) { partial = true; std::memset (row.name, 0, sizeof row.name); }
+            if (visitor && !visitor (child, base, index, row, visitorData)) partial = true;
             if (row.type == Type::Folder) {
                 if (depth + 1 >= maxDepth || output->count >= maxObjects) { row.children = Children::Limit; partial = true; }
                 else row.children = walk (child, int32_t (index), depth + 1) ? Children::Listed : Children::Unknown;
@@ -218,9 +224,10 @@ struct Walk {
 };
 // Keep SEH in a POD-only scope; an access violation disables the entire reader
 // for this host process. No partially read names are returned on this path.
-inline State guard (uintptr_t root, uintptr_t base, Snapshot* output) {
+inline State guard (uintptr_t root, uintptr_t base, Snapshot* output, Walk::Visitor visitor = nullptr, void* visitorData = nullptr) {
     __try {
         Walk walk {output, base};
+        walk.visitor = visitor; walk.visitorData = visitorData;
         const bool ok = walk.walk (root, -1, 0);
         return walk.fault ? State::Fault : (walk.partial || !ok) ? State::Partial : State::Complete;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return State::Fault; }

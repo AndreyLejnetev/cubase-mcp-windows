@@ -53,18 +53,19 @@ inline bool currentUser (std::array<unsigned char, 512>& buffer) {
     CloseHandle (token);
     return ok;
 }
-class Mapping {
+template<class Wire, auto Name, uint32_t Signature, uint32_t Protocol>
+class LocalMapping {
     HANDLE h = nullptr;
 public:
-    Snapshot* data = nullptr;
-    Mapping () = default;
-    Mapping (const Mapping&) = delete;
-    Mapping& operator= (const Mapping&) = delete;
-    ~Mapping () { if (data) UnmapViewOfFile (data); if (h) CloseHandle (h); }
+    Wire* data = nullptr;
+    LocalMapping () = default;
+    LocalMapping (const LocalMapping&) = delete;
+    LocalMapping& operator= (const LocalMapping&) = delete;
+    ~LocalMapping () { if (data) UnmapViewOfFile (data); if (h) CloseHandle (h); }
     bool create (DWORD host, DWORD client, uint64_t nonce) {
         if (h) return false;
         wchar_t name[128] {};
-        if (!mappingName (name, host, client, nonce)) return false;
+        if (!Name (name, host, client, nonce)) return false;
         // Explicit DACL: only the current Windows user can open the section.
         alignas (void*) std::array<unsigned char, 512> tokenData {};
         if (!currentUser (tokenData)) return false;
@@ -79,12 +80,12 @@ public:
             !SetSecurityDescriptorOwner (&sd, sid, FALSE)) return false;
         SECURITY_ATTRIBUTES sa {sizeof sa, &sd, FALSE};
         SetLastError (ERROR_SUCCESS);
-        h = CreateFileMappingW (INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, DWORD (sizeof (Snapshot)), name);
+        h = CreateFileMappingW (INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, DWORD (sizeof (Wire)), name);
         if (!h || GetLastError () == ERROR_ALREADY_EXISTS) return false;
-        data = static_cast<Snapshot*> (MapViewOfFile (h, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, sizeof (Snapshot)));
+        data = static_cast<Wire*> (MapViewOfFile (h, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, sizeof (Wire)));
         if (!data) return false;
         // The entire object is initialized through a single typed copy.
-        const Snapshot initial {};
+        const Wire initial {};
         std::memcpy (data, &initial, sizeof initial);
         data->hostPid = host; data->clientPid = client; data->nonce = nonce;
         return true;
@@ -92,7 +93,7 @@ public:
     bool open (DWORD host, DWORD client, uint64_t nonce) {
         if (h) return false;
         wchar_t name[128] {};
-        if (!mappingName (name, host, client, nonce)) return false;
+        if (!Name (name, host, client, nonce)) return false;
         h = OpenFileMappingW (FILE_MAP_WRITE | FILE_MAP_READ | READ_CONTROL, FALSE, name);
         if (!h) return false;
         // A sender from another user can forge the message parameters and grant
@@ -107,11 +108,12 @@ public:
             EqualSid (owner, reinterpret_cast<TOKEN_USER*> (tokenData.data ())->User.Sid);
         if (descriptor) LocalFree (descriptor);
         if (!sameOwner) return false;
-        data = static_cast<Snapshot*> (MapViewOfFile (h, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, sizeof (Snapshot)));
-        return data && data->signature == magic && data->protocol == version &&
+        data = static_cast<Wire*> (MapViewOfFile (h, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, sizeof (Wire)));
+        return data && data->signature == Signature && data->protocol == Protocol &&
             data->hostPid == host && data->clientPid == client && data->nonce == nonce && data->state == State::Request;
     }
 };
+using Mapping = LocalMapping<Snapshot, mappingName, magic, version>;
 inline bool responseValid (const Snapshot& s, DWORD host, DWORD client, uint64_t nonce) {
     if (s.signature != magic || s.protocol != version || s.hostPid != host || s.clientPid != client ||
         s.nonce != nonce || s.state < State::Complete || s.state > State::Fault || s.count > maxObjects) return false;

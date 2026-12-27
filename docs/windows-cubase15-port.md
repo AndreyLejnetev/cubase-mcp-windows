@@ -367,3 +367,35 @@ and avoids turning a successful status handshake into a false edit capability.
   solo semantics explicitly; test independent channel states, unavailable
   project, repeated calls and production Insert before a new public prerelease.
   There is no production mixer command or new public version yet.
+
+## Phase 4: production read-only mixer command (2026-12-27)
+
+- Dedicated `cubase_get_mixer` through the Cubase 15 Insert compatibility
+  stdio endpoint. The MIX1 same-owner local section is separate from unchanged
+  TRK1; the host traverses into private memory on its UI thread before copying
+  the bounded response. Invalid/unknown dependencies, missing channels and
+  partial values are explicit. No arbitrary parameter keys or edit operations.
+- The current exact-layout dependency witnesses are specific to the tested
+  Windows x64 Cubase Pro 15.0.6.139 operation. They are not a global host
+  compatibility guarantee; moved/mismatched code must fail closed. Native
+  lookup can create internal binding wrappers even though it does not change
+  mix parameters; the implementation permits only the four verified fixed keys.
+- Production bundle only (no Probe). Two separate disposable copies of the
+  nested Unicode fixture were opened. Baseline A and B have identical track
+  labels; three consecutive baseline MCP calls returned 0 dB/center/unmuted/
+  unsoloed on Audio 01 and Stereo Out. The track enumeration remained complete
+  with five project nodes and the original hierarchy.
+- Actual MixConsole changes in A: -6 dB/L59/mute on Audio 01, Stereo Out 0 dB
+  unchanged. Subsequent Audio 01 solo and independent Stereo Out -3 dB returned
+  both effective solo flags true; gain and pan matched UI. Fresh repeated calls
+  in B returned both channels at 0 dB/center/no mute or solo. Reactivating A
+  returned -6 dB/L59 and -3 dB again, with no stale B values. Closing A while B
+  remained inactive returned disconnected and zero channels, never cached A.
+- The production read path and transport compile and pass 16/16 CTest and
+  47/47 VST3 validator cases. Unknown host and malformed mixer IPC (wrong wire,
+  missing fields, invalid indices/masks, non-finite/out-of-range values) fail
+  validation. Both copies contain no music. No personal project was opened.
+- Scope: read-only project audio tracks and audio buses. Input-only strips,
+  other channel types or panner modes, project-load race stress, larger
+  projects, other host builds and Cubase 16 are not yet live-verified.
+  Gain/volume editing, EQ and plug-in parameters remain future milestones.

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <cmath>
 
 using json = nlohmann::json;
 using namespace CubaseMcp::Windows;
@@ -122,6 +123,32 @@ const char* snapshotState (Tracks::State state) {
     default: return "unavailable";
     }
 }
+json trackRow (const Tracks::Row& row, uint32_t i, json& result) {
+    using namespace Tracks;
+        json name = nullptr;
+        auto state = row.nameState;
+        if (state == NameState::Present) {
+            static_assert (sizeof (wchar_t) == sizeof (uint16_t));
+            // Explicit copy avoids aliasing the wire's fixed-width array.
+            wchar_t wide[maxName + 1] {};
+            for (size_t j = 0; j < maxName; ++j) wide[j] = wchar_t (row.name[j]);
+            const int length = int (wcslen (wide));
+            if (!length) name = "";
+            else {
+                int bytes = WideCharToMultiByte (CP_UTF8, WC_ERR_INVALID_CHARS, wide, length, nullptr, 0, nullptr, nullptr);
+                if (bytes > 0) {
+                    std::string utf8 (size_t (bytes), '\0');
+                    if (WideCharToMultiByte (CP_UTF8, WC_ERR_INVALID_CHARS, wide, length, utf8.data (), bytes, nullptr, nullptr) == bytes)
+                        name = std::move (utf8);
+                }
+                if (name.is_null ()) { state = NameState::Invalid; result["complete"] = false; result["state"] = "partial"; }
+            }
+        }
+    return json ({{"index",i}, {"parent_index",row.parent < 0 ? json (nullptr) : json (row.parent)},
+                                     {"type",rowType (row.type)}, {"name",name}, {"name_state",nameState (state)}, {"name_source",name.is_null () ? json (nullptr) : json ("project_node")},
+                                     {"children",childrenState (row.children)}});
+
+}
 json trackList (int target) {
     using namespace Tracks;
     HWND hwnd = nullptr;
@@ -152,31 +179,62 @@ json trackList (int target) {
     result["complete"] = snapshot->state == State::Complete;
     for (uint32_t i = 0; i < snapshot->count; ++i) {
         const auto& row = snapshot->rows[i];
-        json name = nullptr;
-        auto state = row.nameState;
-        if (state == NameState::Present) {
-            static_assert (sizeof (wchar_t) == sizeof (uint16_t));
-            // Explicit copy avoids aliasing the wire's fixed-width array.
-            wchar_t wide[maxName + 1] {};
-            for (size_t j = 0; j < maxName; ++j) wide[j] = wchar_t (row.name[j]);
-            const int length = int (wcslen (wide));
-            if (!length) name = "";
-            else {
-                int bytes = WideCharToMultiByte (CP_UTF8, WC_ERR_INVALID_CHARS, wide, length, nullptr, 0, nullptr, nullptr);
-                if (bytes > 0) {
-                    std::string utf8 (size_t (bytes), '\0');
-                    if (WideCharToMultiByte (CP_UTF8, WC_ERR_INVALID_CHARS, wide, length, utf8.data (), bytes, nullptr, nullptr) == bytes)
-                        name = std::move (utf8);
-                }
-                if (name.is_null ()) { state = NameState::Invalid; result["complete"] = false; result["state"] = "partial"; }
-            }
-        }
-        result["tracks"].push_back ({{"index",i}, {"parent_index",row.parent < 0 ? json (nullptr) : json (row.parent)},
-                                     {"type",rowType (row.type)}, {"name",name}, {"name_state",nameState (state)}, {"name_source",name.is_null () ? json (nullptr) : json ("project_node")},
-                                     {"children",childrenState (row.children)}});
+        result["tracks"].push_back (trackRow (row,i,result));
     }
     result["count"] = snapshot->count;
     result["note"] = "Indices are snapshot-local; unknown kinds and incomplete branches are reported explicitly.";
+    return result;
+}
+json mixerList (int target) {
+    using namespace Tracks;
+    HWND hwnd=nullptr;
+    DWORD hostPid=0;
+    auto host=status(target?target:15,&hwnd,&hostPid);
+    json result={{"connected",host["connected"]},{"state","disconnected"},{"complete",false},
+        {"channels",json::array()},{"count",0},{"unsupported_track_count",0},
+        {"note","Read-only audio tracks and audio buses; solo is the effective Cubase state. Null means unavailable, not zero."}};
+    if (!hwnd || !hostPid) { if (host.contains("note")) result["note"]=host["note"]; return result; }
+    if (host["cubase"].value("major",0)!=15 || host["cubase"].value("entry","")!="insert") {
+        result["state"]="unsupported_host"; return result;
+    }
+    result["cubase"]=host["cubase"];
+    const DWORD clientPid=GetCurrentProcessId();
+    const auto nonce=makeNonce();
+    Mixer::Mapping mapping;
+    if (!nonce || !mapping.create(hostPid,clientPid,nonce)) { result["state"]="local_transport_error"; return result; }
+    DWORD_PTR done=0;
+    if (!SendMessageTimeoutW(hwnd,Mixer::getMixer,WPARAM(clientPid),LPARAM(nonce),
+        SMTO_ABORTIFHUNG|SMTO_BLOCK|SMTO_ERRORONEXIT,5000,&done) || done!=1) {
+        result["state"]="not_available_or_timeout"; return result;
+    }
+    auto snapshot=std::make_unique<Mixer::Snapshot>();
+    std::memcpy(snapshot.get(),mapping.data,sizeof(Mixer::Snapshot));
+    if(!Mixer::responseValid(*snapshot,hostPid,clientPid,nonce)) { result["state"]="invalid_response"; return result; }
+    result["state"]=snapshotState(snapshot->state);
+    result["complete"]=snapshot->state==State::Complete;
+    uint32_t unsupported=0;
+    for(uint32_t i=0;i<snapshot->count;++i) {
+        const auto& row=snapshot->tracks.rows[i];
+        if(!Mixer::eligible(row.type)) {
+            if(row.type!=Type::Folder) ++unsupported;
+            continue;
+        }
+        const auto& v=snapshot->values[i];
+        auto channel=trackRow(row,i,result);
+        channel.erase("children");
+        channel["state"]=v.state==Mixer::ChannelState::Complete?"complete":v.state==Mixer::ChannelState::Partial?"partial":"unavailable";
+        channel["gain_linear"]=v.valid&1?json(v.gain):json(nullptr);
+        channel["gain_db"]=v.valid&1 && v.gain>0?json(std::round(2000.0*std::log10(double(v.gain)))/100.0):json(nullptr);
+        channel["gain_is_negative_infinity"]=v.valid&1?json(v.gain==0):json(nullptr);
+        channel["mute"]=v.valid&2?json(v.mute!=0):json(nullptr);
+        channel["solo_effective"]=v.valid&4?json(v.solo!=0):json(nullptr);
+        channel["pan_normalized"]=v.valid&8?json(v.pan):json(nullptr);
+        channel["pan_percent"]=v.valid&8?json(int(std::round((double(v.pan)-0.5)*200.0))):json(nullptr);
+        result["channels"].push_back(std::move(channel));
+    }
+    result["count"]=result["channels"].size();
+    result["unsupported_track_count"]=unsupported;
+    result["note"]="Audio tracks and audio buses only. Indices refer to the current project snapshot; solo is effective; null is unavailable (or -inf for gain_db when gain_is_negative_infinity is true).";
     return result;
 }
 json dispatch (const json& request, int target)
@@ -214,6 +272,10 @@ json dispatch (const json& request, int target)
             {"name","cubase_list_tracks"}, {"description","Read the active Cubase 15 project track names, types and folder hierarchy (supported Windows x64 builds only)."},
             {"inputSchema",{{"type","object"},{"properties",json::object ()},{"additionalProperties",false}}},
             {"annotations",{{"readOnlyHint",true}}}});
+        if (!target || target == 15) result["tools"].push_back ({
+            {"name","cubase_get_mixer"}, {"description","Read audio track and audio bus gain, pan, mute and effective solo in supported Windows Cubase 15 builds."},
+            {"inputSchema",{{"type","object"},{"properties",json::object ()},{"additionalProperties",false}}},
+            {"annotations",{{"readOnlyHint",true}}}});
 	}
 	else if (method == "tools/call")
 	{
@@ -223,8 +285,9 @@ json dispatch (const json& request, int target)
         json data;
         if (params["name"] == "cubase_status") data = status (target);
         else if (params["name"] == "cubase_list_tracks" && (!target || target == 15)) data = trackList (target);
+        else if (params["name"] == "cubase_get_mixer" && (!target || target == 15)) data = mixerList (target);
         else return error (-32602, "Unknown tool for this Cubase target");
-        if (params["name"] == "cubase_list_tracks" && data["state"] != "complete" && data["state"] != "partial")
+        if ((params["name"] == "cubase_list_tracks" || params["name"] == "cubase_get_mixer") && data["state"] != "complete" && data["state"] != "partial")
             result["isError"] = true;
 		result["content"] = json::array ({{{"type","text"}, {"text", data.dump ()}}});
 		result["structuredContent"] = data;
