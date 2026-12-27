@@ -123,15 +123,15 @@ void observeRootLayout (const char* role, FUnknown* root)
     moduleCandidate (role, "root.table.candidate", table, false);
     // New capability stays disabled unless the one-shot scratch marker is present.
     Cubase15Scratch::ChildShape shapes[128] {};
-    auto count = Cubase15Scratch::attempt (reinterpret_cast<uintptr_t> (root), shapes);
+    auto count = CubaseMcp::Windows::Tracks::Layout::supportedHost () ? Cubase15Scratch::attempt (reinterpret_cast<uintptr_t> (root), shapes) : Cubase15Scratch::Count {Cubase15Scratch::Result::NotArmed, 0};
     if (count.result != Cubase15Scratch::Result::NotArmed) {
         char result[96] {};
         std::snprintf (result, sizeof result, "scratch.tree.%s count=%u", Cubase15Scratch::resultName (count.result), count.count);
         record (role, result, count.result == Cubase15Scratch::Result::Complete ? kResultOk : kResultFalse);
         if (count.result == Cubase15Scratch::Result::Complete) {
             for (unsigned i = 0; i < count.count; ++i) {
-                char child[320] {};
-                std::snprintf (child, sizeof child, "scratch.child.%u secondary=0x%llX primary=0x%llX nameCandidate=0x%llX nodeTable=0x%llX nodeNameCandidate=0x%llX stringTable=0x%llX stringReadCandidate=0x%llX fixtureNameMatch=%u encoding=%u",
+                char child[1024] {};
+                std::snprintf (child, sizeof child, "scratch.child.%u secondary=0x%llX primary=0x%llX nameCandidate=0x%llX nodeTable=0x%llX nodeNameCandidate=0x%llX stringTable=0x%llX stringReadCandidate=0x%llX fixtureNameMatch=%u encoding=%u routingTable=0x%llX routingSlot=0x%llX channelTable=0x%llX channelInterface=0x%llX controller=0x%llX controllerLookup=0x%llX binding=0x%llX bindingLookup=0x%llX registry=0x%llX valueTables=[0x%llX,0x%llX,0x%llX,0x%llX,0x%llX,0x%llX] lookupTables=[0x%llX,0x%llX,0x%llX,0x%llX] valid=%u gain=%.6f mute=%.0f solo=%.0f panNorm=%.6f",
                     i, static_cast<unsigned long long> (shapes[i].secondaryTableRva),
                     static_cast<unsigned long long> (shapes[i].primaryTableRva),
                     static_cast<unsigned long long> (shapes[i].nameSlotRva),
@@ -139,7 +139,7 @@ void observeRootLayout (const char* role, FUnknown* root)
                     static_cast<unsigned long long> (shapes[i].nodeNameSlotRva),
                     static_cast<unsigned long long> (shapes[i].stringTableRva),
                     static_cast<unsigned long long> (shapes[i].stringReadSlotRva),
-                    shapes[i].fixtureNameMatch, shapes[i].encoding);
+                    shapes[i].fixtureNameMatch, shapes[i].encoding, static_cast<unsigned long long>(shapes[i].routingTableRva), static_cast<unsigned long long>(shapes[i].routingSlotRva), static_cast<unsigned long long>(shapes[i].channelTableRva), static_cast<unsigned long long>(shapes[i].channelInterfaceTableRva), static_cast<unsigned long long>(shapes[i].controllerTableRva), static_cast<unsigned long long>(shapes[i].controllerLookupRva), static_cast<unsigned long long>(shapes[i].bindingTableRva), static_cast<unsigned long long>(shapes[i].bindingLookupRva), static_cast<unsigned long long>(shapes[i].registryTableRva), static_cast<unsigned long long>(shapes[i].valueTables[0]), static_cast<unsigned long long>(shapes[i].valueTables[1]), static_cast<unsigned long long>(shapes[i].valueTables[2]), static_cast<unsigned long long>(shapes[i].valueTables[3]), static_cast<unsigned long long>(shapes[i].valueTables[4]), static_cast<unsigned long long>(shapes[i].valueTables[5]), static_cast<unsigned long long>(shapes[i].lookupTables[0]), static_cast<unsigned long long>(shapes[i].lookupTables[1]), static_cast<unsigned long long>(shapes[i].lookupTables[2]), static_cast<unsigned long long>(shapes[i].lookupTables[3]), shapes[i].mixerValid, double(shapes[i].mixerValues[0]), double(shapes[i].mixerValues[1]), double(shapes[i].mixerValues[2]), double(shapes[i].mixerValues[3]));
                 record (role, child);
             }
         }
@@ -148,14 +148,14 @@ void observeRootLayout (const char* role, FUnknown* root)
         NestedShape nested[128] {};
         const auto n = guardedNested (reinterpret_cast<uintptr_t> (root), nested);
         for (unsigned i = 0; i < n; ++i) {
-            char event[512] {};
+            char event[1024] {};
             const auto& s = nested[i].shape;
-            std::snprintf (event, sizeof event, "scratch.nested.%u parent=%u secondary=0x%llX primary=0x%llX nameCandidate=0x%llX nodeTable=0x%llX nodeName=0x%llX stringTable=0x%llX stringRead=0x%llX match=%u routingTable=0x%llX routingSlot=0x%llX",
+            std::snprintf (event, sizeof event, "scratch.nested.%u parent=%u secondary=0x%llX primary=0x%llX nameCandidate=0x%llX nodeTable=0x%llX nodeName=0x%llX stringTable=0x%llX stringRead=0x%llX match=%u routingTable=0x%llX routingSlot=0x%llX channelTable=0x%llX channelInterface=0x%llX controller=0x%llX controllerLookup=0x%llX binding=0x%llX bindingLookup=0x%llX registry=0x%llX valueTables=[0x%llX,0x%llX,0x%llX,0x%llX,0x%llX,0x%llX] lookupTables=[0x%llX,0x%llX,0x%llX,0x%llX] valid=%u gain=%.6f mute=%.0f solo=%.0f panNorm=%.6f",
                 i, nested[i].parent, static_cast<unsigned long long> (s.secondaryTableRva),
                 static_cast<unsigned long long> (s.primaryTableRva), static_cast<unsigned long long> (s.nameSlotRva),
                 static_cast<unsigned long long> (s.nodeTableRva), static_cast<unsigned long long> (s.nodeNameSlotRva),
                 static_cast<unsigned long long> (s.stringTableRva), static_cast<unsigned long long> (s.stringReadSlotRva), s.fixtureNameMatch,
-                static_cast<unsigned long long> (s.routingTableRva), static_cast<unsigned long long> (s.routingSlotRva));
+                static_cast<unsigned long long> (s.routingTableRva), static_cast<unsigned long long> (s.routingSlotRva), static_cast<unsigned long long> (s.channelTableRva), static_cast<unsigned long long> (s.channelInterfaceTableRva), static_cast<unsigned long long>(s.controllerTableRva), static_cast<unsigned long long>(s.controllerLookupRva), static_cast<unsigned long long>(s.bindingTableRva), static_cast<unsigned long long>(s.bindingLookupRva), static_cast<unsigned long long>(s.registryTableRva), static_cast<unsigned long long>(s.valueTables[0]), static_cast<unsigned long long>(s.valueTables[1]), static_cast<unsigned long long>(s.valueTables[2]), static_cast<unsigned long long>(s.valueTables[3]), static_cast<unsigned long long>(s.valueTables[4]), static_cast<unsigned long long>(s.valueTables[5]), static_cast<unsigned long long>(s.lookupTables[0]), static_cast<unsigned long long>(s.lookupTables[1]), static_cast<unsigned long long>(s.lookupTables[2]), static_cast<unsigned long long>(s.lookupTables[3]), s.mixerValid, double(s.mixerValues[0]), double(s.mixerValues[1]), double(s.mixerValues[2]), double(s.mixerValues[3]));
             record (role,event);
         }
     }

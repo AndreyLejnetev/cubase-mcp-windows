@@ -324,3 +324,46 @@ and avoids turning a successful status handshake into a false edit capability.
 - This confirms the production class entry path. Other host builds, editions,
   track kinds and write/render operations remain unverified. See the separate
   alpha quick start for supported usage and build instructions.
+
+## Phase 3: mixer read-only diagnostic (2026-12-27)
+
+- Tested on the exact Cubase Pro 15.0.6.139 Windows x64 build in a separate,
+  disposable copy of the nested/Unicode fixture. No personal music project was
+  opened. The released production insert and MCP wire remain unchanged.
+- Static code review and successive metadata-only Probe passes verified the audio
+  track and output bus receiver/table chains, including the controller's
+  name-based lookup. During insert initialization the routing object can exist
+  before its channel is assigned; a later UI-thread request after loading must
+  report unavailable rather than interpreting zero as a valid parameter.
+- The first candidate binding registry was observed on both channels. A bounded
+  direct registry lookup found no existing bindings for the requested mixer
+  keys. The full controller lookup is not generally pure: some unrelated keys
+  lazily allocate wrappers. The experimental Probe therefore uses only four
+  fixed names, exact receiver table pairs, operation-specific code witnesses,
+  known scratch names and the consumed one-shot arm file. It never uses an
+  edit protocol, sets a value or exposes a caller-controlled lookup selector.
+  The fixed host lookup returned all four borrowed binding objects on each
+  of Audio 01 and Stereo Out. The observed getter semantics were verified
+  separately: linear gain, normalized pan, and Boolean mute/solo bits.
+- Live fixture initial values: both channels at 0.00 dB (gain 1.000000),
+  center (pan 0.500000), mute false, solo false. Both four-field validity masks
+  were 15. The gain reader obtains the host's actual gain (not the fader position).
+- After **manual MixConsole UI** changes, Audio 01 at -6.00 dB and L59 with
+  mute enabled returned gain 0.501187, normalized pan 0.205128, mute true and
+  solo false. Stereo Out remained unchanged. After manually clearing mute,
+  enabling Audio 01 solo and setting Stereo Out independently to -3.00 dB,
+  Audio 01 returned the same gain/pan, mute false, solo true; Stereo Out
+  returned gain 0.707946, centered pan, mute false, solo true. The latter is
+  the effective propagated solo state seen in Cubase, not a direct user-only
+  toggle on the bus. Cubase remained responsive throughout all three readbacks.
+- Calculated dB from the gain matches the UI to 0.01 dB; pan normalized to
+  [-100,100] rounds to -59. No fabricated zero, no audio render, no API writes.
+  Read-only diagnostic evidence is limited to the tested audio and output-bus
+  types on this exact build. CTest 16/16, Steinberg VST3 validator 47/47.
+- Next milestone: extract a dedicated, per-operation production mixer reader
+  and versioned same-user IPC command (`cubase_get_mixer`). Preserve the v1 track
+  wire and unsupported behavior for other kinds/builds. Handle project load,
+  absence of mixer channel, unsupported panner modes, faults and effective
+  solo semantics explicitly; test independent channel states, unavailable
+  project, repeated calls and production Insert before a new public prerelease.
+  There is no production mixer command or new public version yet.
